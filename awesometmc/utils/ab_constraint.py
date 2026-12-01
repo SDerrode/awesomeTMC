@@ -164,7 +164,7 @@ def ab_residual_max(
             R_A, R_B = compute_ab_block_residuals(
                 fm.A(k), fm.B(k), fm.C(k), fm.D(k), nc.Delta(k), nc.Sigma_V(k), relative=relative
             )
-        except np.linalg.LinAlgError, ValueError:
+        except (np.linalg.LinAlgError, ValueError):
             return float("inf"), (k, "A")
         for block, R in (("A", R_A), ("B", R_B)):
             r = float(np.linalg.norm(R, "fro"))

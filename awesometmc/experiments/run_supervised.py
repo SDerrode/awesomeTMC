@@ -128,7 +128,7 @@ def _max_ab_residual(est: dict) -> float:
         SV = est["Sigma_V_list"][k]
         try:
             R_A, R_B = compute_ab_block_residuals(A, B, C, D, Dt, SV, relative=True)
-        except np.linalg.LinAlgError, ValueError:
+        except (np.linalg.LinAlgError, ValueError):
             return float("nan")
         rel = max(float(np.linalg.norm(R_A, "fro")), float(np.linalg.norm(R_B, "fro")))
         max_rel = max(max_rel, rel)

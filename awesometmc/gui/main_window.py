@@ -725,16 +725,16 @@ class GSSMainWindow(QMainWindow):
                 continue
             try:
                 w.finished.disconnect()
-            except TypeError, RuntimeError:
+            except (TypeError, RuntimeError):
                 pass
             try:
                 w.error.disconnect()
-            except TypeError, RuntimeError:
+            except (TypeError, RuntimeError):
                 pass
             if hasattr(w, "progress"):
                 try:
                     w.progress.disconnect()
-                except TypeError, RuntimeError:
+                except (TypeError, RuntimeError):
                     pass
             if w.isRunning():
                 w.requestInterruption()
@@ -870,7 +870,7 @@ class GSSMainWindow(QMainWindow):
         notes: list[str] = []
         try:
             g = assumption_g(params)
-        except np.linalg.LinAlgError, ValueError:
+        except (np.linalg.LinAlgError, ValueError):
             return notes
         if not g["g1"]:
             notes.append(

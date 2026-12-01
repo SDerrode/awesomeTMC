@@ -345,7 +345,7 @@ class PlotPanel(QWidget):
         for a in getattr(self, "_innov_artists", []):
             try:
                 a.remove()
-            except ValueError, NotImplementedError, AttributeError:
+            except (ValueError, NotImplementedError, AttributeError):
                 # Artist may already be detached after a parent ax.cla().
                 pass
         self._innov_artists = []
@@ -378,7 +378,7 @@ class PlotPanel(QWidget):
         for a in artists:
             try:
                 a.remove()
-            except ValueError, NotImplementedError, AttributeError:
+            except (ValueError, NotImplementedError, AttributeError):
                 pass
         self._filter_artists = []
         # Also clear legends that may reference removed artists

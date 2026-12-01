@@ -95,12 +95,12 @@ switching models ($C = 0$); it is checked at model-build time.
 
 ## Installation
 
-Python **3.14** is required (declared in `pyproject.toml`). A virtual environment is recommended (the system-wide Homebrew NumPy does not load correctly on this platform).
+Python **3.11 to 3.14** is supported (declared in `pyproject.toml`; the test suite runs on all four). A virtual environment is recommended (the system-wide Homebrew NumPy does not load correctly on this platform).
 
 ### From PyPI (library only)
 
 ```bash
-python3.14 -m venv .venv
+python3 -m venv .venv            # any Python >= 3.11
 source .venv/bin/activate
 pip install awesomeTMC            # or "awesomeTMC[gui]" for the PyQt6 GUI
 ```
@@ -118,8 +118,8 @@ and write results relative to the repository, so they need a clone (below).
 git clone https://github.com/SDerrode/awesomeTMC.git
 cd awesomeTMC
 
-# Create and activate the venv (must point to Python 3.14)
-python3.14 -m venv .venv
+# Create and activate the venv (Python >= 3.11)
+python3 -m venv .venv
 source .venv/bin/activate
 
 # Install the package (editable) + dev dependencies
@@ -138,48 +138,20 @@ interpreter explicitly** (`.venv/bin/python`), which avoids the silent
 "wrong interpreter" failures described below:
 
 ```bash
-make venv      # create .venv with python3.14
+make venv      # create .venv (python3.14 by default)
 make install   # editable install + dev deps
 make test      # run the test suite
 make check     # lint + typecheck + tests (CI parity)
 make help      # list all targets
 ```
 
-Override the bootstrap interpreter if needed: `make venv PYTHON_SYS=/path/to/python3.14`.
+Override the bootstrap interpreter if needed: `make venv PYTHON_SYS=python3.12` (any Python >= 3.11).
 
 ### Troubleshooting: `Package 'awesometmc' requires a different Python`
 
-If `pip install` fails with
-
-```
-ERROR: Package 'awesometmc' requires a different Python: 3.11.15 not in '>=3.14'
-```
-
-it means `pip` is bound to a Python interpreter older than 3.14 (typical
-on macOS where Homebrew installs `pip` for `python@3.11`). Check with:
-
-```bash
-pip --version
-# pip 26.x from /opt/homebrew/lib/python3.11/site-packages/pip (python 3.11)  ← wrong
-```
-
-Fix it with **one** of the following:
-
-```bash
-# (a) Activate the project venv first — cleanest for development
-source .venv/bin/activate && pip install -e ".[dev]"
-
-# (b) Use the venv's pip explicitly, no activation needed
-./.venv/bin/pip install -e ".[dev]"
-
-# (c) Bypass the global pip shim and use python 3.14 directly
-python3.14 -m pip install -e ".[dev]"
-
-# (d) Use the version-suffixed pip
-pip3.14 install -e ".[dev]"
-```
-
-After running any of these, `pip --version` from within the venv should report `(python 3.14)`.
+This error means `pip` is bound to a Python older than 3.11 (for instance the macOS system Python 3.9).
+Check with `pip --version`, then install from a venv created with Python >= 3.11
+(`source .venv/bin/activate && pip install -e ".[dev]"`, or `./.venv/bin/pip install -e ".[dev]"`).
 
 ---
 

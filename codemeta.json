@@ -13,7 +13,7 @@
   "issueTracker": "https://github.com/SDerrode/awesomeTMC/issues",
   "identifier": "https://doi.org/10.5281/zenodo.23081190",
   "programmingLanguage": "Python",
-  "runtimePlatform": "Python 3.14",
+  "runtimePlatform": "Python >= 3.11",
   "operatingSystem": ["Linux", "macOS", "Windows"],
   "developmentStatus": "active",
   "softwareRequirements": ["numpy>=2.4", "pandas>=3.0", "scipy>=1.14"],
