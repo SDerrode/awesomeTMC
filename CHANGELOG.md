@@ -5,7 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [3.5.0] — 2026-12-02
+
+### Changed
+- PyPI metadata: development status "5 - Production/Stable" (was "4 - Beta"), license given as the SPDX
+  expression `AGPL-3.0-or-later` (PEP 639, setuptools ≥ 77) instead of the license file, links to the
+  changelog and citation file; `CITATION.cff` license `AGPL-3.0-or-later` (was the ambiguous `AGPL-3.0`).
+- **Python 3.11 to 3.14 supported** (was 3.14 only). Nothing in the code needs 3.14 except the
+  parenthesis-free `except A, B:` form (PEP 758), introduced by the ruff formatter targeting py314: the ten
+  occurrences are parenthesised again and ruff now targets py311. The test workflow runs on 3.11, 3.12,
+  3.13 and 3.14.
 
 ### Fixed
 - **Docstrings of `awesometmc/utils/ab_constraint.py`.** They no longer cite a remark that is not in the submitted TAC paper: the module docstring gives a self-contained scalar example of a model with a zero (PU) residual that is not AB-constrained, and `compute_pu_residual` refers to Proposition "nsc"(i).

@@ -3,12 +3,12 @@
 # Every target uses the project virtual-env interpreter explicitly
 # (.venv/bin/python) so commands never run against a wrong, system-wide
 # Python by accident — the classic cause of "No module named 'scipy'" or
-# "requires a different Python: 3.11 not in '>=3.14'" failures.
+# "requires a different Python" failures (awesomeTMC needs Python >= 3.11).
 #
 # Quick start:
-#   make venv        # create .venv with Python 3.14
+#   make venv        # create .venv (Python 3.14 by default; any >= 3.11 works)
 #   make install     # editable install + dev deps
-#   make test        # run the 209-test suite
+#   make test        # run the test suite
 #
 # Run `make help` for the full list.
 

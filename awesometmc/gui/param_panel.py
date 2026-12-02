@@ -545,7 +545,7 @@ class _StateTab(QWidget):
                 relative=True,
             )
             res_norm = max(float(np.linalg.norm(R_A, "fro")), float(np.linalg.norm(R_B, "fro")))
-        except np.linalg.LinAlgError, ValueError:
+        except (np.linalg.LinAlgError, ValueError):
             self._ab_badge.setText("AB = ?")
             self._ab_badge.setStyleSheet(_GREY)
             return
