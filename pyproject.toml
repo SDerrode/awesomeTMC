@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=72", "wheel"]
+requires = ["setuptools>=77", "wheel"]   # PEP 639 license expression
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,13 +7,14 @@ name = "awesomeTMC"
 version = "3.4.0"
 description = "Fast optimal filtering in Gaussian switching systems"
 readme = "README.md"
-license = { file = "LICENSE" }
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE"]
 authors = [
     { name = "Stéphane Derrode", email = "stephane.derrode@ec-lyon.fr" },
 ]
 requires-python = ">=3.11"
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Science/Research",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
@@ -33,6 +34,8 @@ dependencies = [
 Homepage = "https://github.com/SDerrode/awesomeTMC"
 Repository = "https://github.com/SDerrode/awesomeTMC"
 Issues = "https://github.com/SDerrode/awesomeTMC/issues"
+Changelog = "https://github.com/SDerrode/awesomeTMC/blob/main/CHANGELOG.md"
+Citation = "https://github.com/SDerrode/awesomeTMC/blob/main/CITATION.cff"
 
 [project.optional-dependencies]
 gui = [

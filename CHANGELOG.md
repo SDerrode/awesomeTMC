@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- PyPI metadata: development status "5 - Production/Stable" (was "4 - Beta"), license given as the SPDX
+  expression `AGPL-3.0-or-later` (PEP 639, setuptools ≥ 77) instead of the license file, links to the
+  changelog and citation file.
 - **Python 3.11 to 3.14 supported** (was 3.14 only). Nothing in the code needs 3.14 except the
   parenthesis-free `except A, B:` form (PEP 758), introduced by the ruff formatter targeting py314: the ten
   occurrences are parenthesised again and ruff now targets py311. The test workflow runs on 3.11, 3.12,
