@@ -36,8 +36,12 @@ def m1_csv(tmp_path) -> pathlib.Path:
 def test_project_scripts_resolve():
     scripts = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["scripts"]
     assert set(scripts) == {
-        "awesometmc-models", "awesometmc-check", "awesometmc-simulate",
-        "awesometmc-filter", "awesometmc-compare", "awesometmc-gui",
+        "awesometmc-models",
+        "awesometmc-check",
+        "awesometmc-simulate",
+        "awesometmc-filter",
+        "awesometmc-compare",
+        "awesometmc-gui",
     }
     for target in scripts.values():
         module, func = target.split(":")
@@ -110,7 +114,7 @@ def test_simulate_writes_reproducible_csv(tmp_path, capsys):
     assert cli.main_simulate(["-m", "M2", "-N", "50", "--seed", "7", "-o", str(a)]) == 0
     assert cli.main_simulate(["-m", "M2", "-N", "50", "--seed", "7", "-o", str(b), "--json"]) == 0
     out = capsys.readouterr().out
-    summary = json.loads(out[out.index("{"):])
+    summary = json.loads(out[out.index("{") :])
     assert summary["file"] == str(b) and summary["N"] == 50
     df = pd.read_csv(a)
     assert list(df.columns) == ["n", "r", "x_0", "x_1", "y_0", "y_1"]
@@ -144,8 +148,18 @@ def test_simulate_input_on_autonomous_model_is_an_error(tmp_path, capsys):
 # ---------------------------------------------------------------------------
 def test_filter_exact_and_reference_filters(m1_csv, tmp_path, capsys):
     out = tmp_path / "f.csv"
-    argv = ["-m", "M1", str(m1_csv), "-f", "exact,gpb2,imm,rbpf,kalman",
-            "--particles", "30", "-o", str(out), "--json"]
+    argv = [
+        "-m",
+        "M1",
+        str(m1_csv),
+        "-f",
+        "exact,gpb2,imm,rbpf,kalman",
+        "--particles",
+        "30",
+        "-o",
+        str(out),
+        "--json",
+    ]
     assert cli.main_filter(argv) == 0
     res = {r["filter"]: r for r in _json(capsys)["results"]}
     assert list(res) == ["exact", "gpb2", "imm", "rbpf", "kalman"]
@@ -157,8 +171,14 @@ def test_filter_exact_and_reference_filters(m1_csv, tmp_path, capsys):
     assert "regime_error_rate" in res["imm"] and "regime_error_rate" not in res["kalman"]
     df = pd.read_csv(out)
     assert len(df) == 120
-    assert {"exact_E_x_0", "exact_V_x_0", "exact_p_r_0", "exact_p_r_1",
-            "rbpf_E_x_0", "kalman_E_x_0"} <= set(df.columns)
+    assert {
+        "exact_E_x_0",
+        "exact_V_x_0",
+        "exact_p_r_0",
+        "exact_p_r_1",
+        "rbpf_E_x_0",
+        "kalman_E_x_0",
+    } <= set(df.columns)
     assert "kalman_p_r_0" not in df.columns
     np.testing.assert_allclose(df[["exact_p_r_0", "exact_p_r_1"]].sum(axis=1), 1.0)
 
@@ -199,8 +219,10 @@ def test_filter_errors(m1_csv, tmp_path, capsys):
     assert cli.main_filter(["-m", NON_AB, str(m1_csv), "-f", "exact"]) == 2
     assert "AB constraint" in capsys.readouterr().err
     # 'auto' and 'all' fall back to the reference filters on such a model
-    assert cli.main_filter(["-m", NON_AB, str(m1_csv), "-f", "all", "--particles", "10",
-                            "--json"]) == 0
+    assert (
+        cli.main_filter(["-m", NON_AB, str(m1_csv), "-f", "all", "--particles", "10", "--json"])
+        == 0
+    )
     assert "exact" not in [r["filter"] for r in _json(capsys)["results"]]
     # missing observation column, unknown filter, missing file
     assert cli.main_filter(["-m", "M2", str(m1_csv)]) == 2
@@ -219,8 +241,21 @@ def test_filter_errors(m1_csv, tmp_path, capsys):
 # ---------------------------------------------------------------------------
 def test_compare_over_seeds(tmp_path, capsys):
     out = tmp_path / "per_seed.csv"
-    argv = ["-m", "M1", "-N", "80", "--seeds", "3", "--seed", "10", "--particles", "20",
-            "-o", str(out), "--json"]
+    argv = [
+        "-m",
+        "M1",
+        "-N",
+        "80",
+        "--seeds",
+        "3",
+        "--seed",
+        "10",
+        "--particles",
+        "20",
+        "-o",
+        str(out),
+        "--json",
+    ]
     assert cli.main_compare(argv) == 0
     rep = _json(capsys)
     assert rep["seeds"] == [10, 11, 12]
@@ -244,8 +279,19 @@ def test_compare_table_and_options(capsys):
 
 
 def test_compare_with_input(capsys):
-    argv = ["-m", "model_gss_K2_q1_s1_consigne", "-N", "40", "--seeds", "2",
-            "--input", "sin(20)", "-f", "exact,gpb2", "--json"]
+    argv = [
+        "-m",
+        "model_gss_K2_q1_s1_consigne",
+        "-N",
+        "40",
+        "--seeds",
+        "2",
+        "--input",
+        "sin(20)",
+        "-f",
+        "exact,gpb2",
+        "--json",
+    ]
     assert cli.main_compare(argv) == 0
     res = {r["filter"]: r for r in _json(capsys)["results"]}
     assert res["gpb2"]["max_abs_diff_to_exact"] < 1e-10

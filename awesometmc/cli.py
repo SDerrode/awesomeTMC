@@ -98,13 +98,27 @@ def available_models() -> list[dict[str, Any]]:
     for name, desc in PAPER_MODELS.items():
         params, _ = load_params(name)
         out.append(
-            {"name": name, "K": params.K, "q": params.q, "s": params.s, "p": params.p,
-             "description": desc, "source": "awesometmc.experiments.models_paper"}
+            {
+                "name": name,
+                "K": params.K,
+                "q": params.q,
+                "s": params.s,
+                "p": params.p,
+                "description": desc,
+                "source": "awesometmc.experiments.models_paper",
+            }
         )
     for pr in PRESETS:
         out.append(
-            {"name": pr.module_name, "K": pr.K, "q": pr.q, "s": pr.s, "p": pr.p,
-             "description": pr.label, "source": "awesometmc.models.presets"}
+            {
+                "name": pr.module_name,
+                "K": pr.K,
+                "q": pr.q,
+                "s": pr.s,
+                "p": pr.p,
+                "description": pr.label,
+                "source": "awesometmc.models.presets",
+            }
         )
     return out
 
@@ -208,7 +222,10 @@ def check_model(params) -> dict[str, Any]:
         family = "not AB-constrained"
     dom = exactness_domains(params)
     return {
-        "K": params.K, "q": params.q, "s": params.s, "p": params.p,
+        "K": params.K,
+        "q": params.q,
+        "s": params.s,
+        "p": params.p,
         "ab_constraint": ab,
         "ab_residual_max": float(resid),
         "ab_residual_argmax": {"regime": int(k), "block": block},
@@ -364,12 +381,15 @@ def _base_parser(prog: str, description: str, *, model: bool = True) -> argparse
     )
     if model:
         parser.add_argument(
-            "--model", "-m", required=True,
+            "--model",
+            "-m",
+            required=True,
             help="model: M1, M2, M3, a module of awesometmc.models (see awesometmc-models), "
             "or the path of a .py file defining a BaseGSSModel subclass",
         )
         parser.add_argument(
-            "--constraint", action="store_true",
+            "--constraint",
+            action="store_true",
             help="enforce the AB constraint first: A(k) = Δ(k) Σ_V(k)⁻¹ C(k), "
             "B(k) = Δ(k) Σ_V(k)⁻¹ D(k)",
         )
@@ -412,7 +432,8 @@ _INPUT_HELP = (
 def main_models(argv: Sequence[str] | None = None) -> int:
     """``awesometmc-models``: list the models that ``--model`` accepts by name."""
     parser = _base_parser(
-        "awesometmc-models", "List the models of the library that --model accepts by name.",
+        "awesometmc-models",
+        "List the models of the library that --model accepts by name.",
         model=False,
     )
 
@@ -452,11 +473,15 @@ def main_check(argv: Sequence[str] | None = None) -> int:
         else:
             dom = rep["exactness_domains"]
             arg = rep["ab_residual_argmax"]
-            print(f"model            {label}  (K={params.K}, q={params.q}, s={params.s}, "
-                  f"p={params.p})")
-            print(f"AB constraint    {'holds' if rep['ab_constraint'] else 'VIOLATED'}  "
-                  f"(max relative block residual {rep['ab_residual_max']:.3e}, "
-                  f"regime {arg['regime']}, block {arg['block']})")
+            print(
+                f"model            {label}  (K={params.K}, q={params.q}, s={params.s}, "
+                f"p={params.p})"
+            )
+            print(
+                f"AB constraint    {'holds' if rep['ab_constraint'] else 'VIOLATED'}  "
+                f"(max relative block residual {rep['ab_residual_max']:.3e}, "
+                f"regime {arg['regime']}, block {arg['block']})"
+            )
             print(f"family           {rep['family']}")
             print(f"exact filter     {'available' if rep['ab_constraint'] else 'not available'}")
             print(f"IMM exact        {dom['imm']}  (residual {rep['imm_domain_residual']:.3e})")
@@ -484,7 +509,9 @@ def main_simulate(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=0, help="random seed")
     parser.add_argument("--input", default=None, help=_INPUT_HELP)
     parser.add_argument(
-        "--output", "-o", default=None,
+        "--output",
+        "-o",
+        default=None,
         help="output CSV (default: simulated_<model>_N<N>_seed<seed>.csv in the current directory)",
     )
 
@@ -498,8 +525,14 @@ def main_simulate(argv: Sequence[str] | None = None) -> int:
         out.parent.mkdir(parents=True, exist_ok=True)
         df.to_csv(out, index=False)
         freq = {int(k): float(np.mean(df["r"] == k)) for k in range(params.K)}
-        summary = {"model": label, "N": args.N, "seed": args.seed, "file": str(out),
-                   "columns": list(df.columns), "regime_frequencies": freq}
+        summary = {
+            "model": label,
+            "N": args.N,
+            "seed": args.seed,
+            "file": str(out),
+            "columns": list(df.columns),
+            "regime_frequencies": freq,
+        }
         if args.json:
             _dump_json(summary)
         else:
@@ -535,19 +568,27 @@ def main_filter(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("data", help="CSV file of observations (one row per time step)")
     parser.add_argument(
-        "--filters", "-f", default="auto",
-        help="comma-separated list among " + ", ".join(FILTERS)
+        "--filters",
+        "-f",
+        default="auto",
+        help="comma-separated list among "
+        + ", ".join(FILTERS)
         + "; 'all' for every applicable filter; 'auto' for exact (if AB holds), gpb2, imm",
     )
-    parser.add_argument("--y-columns", default=None, help="observation columns (default y_0..y_{s-1})")
     parser.add_argument(
-        "--u-columns", default=None,
+        "--y-columns", default=None, help="observation columns (default y_0..y_{s-1})"
+    )
+    parser.add_argument(
+        "--u-columns",
+        default=None,
         help="input columns for a model with p > 0 (default u_0..u_{p-1} when present)",
     )
     parser.add_argument("--particles", type=int, default=200, help="RBPF particles")
     parser.add_argument("--seed", type=int, default=0, help="RBPF random seed")
     parser.add_argument(
-        "--output", "-o", default=None,
+        "--output",
+        "-o",
+        default=None,
         help="output CSV with <filter>_E_x_i, <filter>_V_x_i, <filter>_p_r_k per step "
         "(default: <data>_filtered.csv next to the data file)",
     )
@@ -560,7 +601,9 @@ def main_filter(argv: Sequence[str] | None = None) -> int:
         df = pd.read_csv(path)
         ycols = _columns(df, args.y_columns, [f"y_{i}" for i in range(params.s)], "observation")
         if len(ycols) != params.s:
-            raise CLIError(f"{len(ycols)} observation column(s) given, the model has s = {params.s}")
+            raise CLIError(
+                f"{len(ycols)} observation column(s) given, the model has s = {params.s}"
+            )
         Y = df[ycols].to_numpy(dtype=float)
         if not np.isfinite(Y).all():
             raise CLIError("the observations contain missing or infinite values")
@@ -578,8 +621,9 @@ def main_filter(argv: Sequence[str] | None = None) -> int:
 
         p_ref = with_stationary_init(params) if any(n != "exact" for n in names) else None
         outs = {
-            nm: run_filter(nm, params, Y, U, params_ref=p_ref, n_particles=args.particles,
-                           seed=args.seed)
+            nm: run_filter(
+                nm, params, Y, U, params_ref=p_ref, n_particles=args.particles, seed=args.seed
+            )
             for nm in names
         }
         E_exact = outs["exact"]["E_x"] if "exact" in outs else None
@@ -591,18 +635,31 @@ def main_filter(argv: Sequence[str] | None = None) -> int:
             cols |= {f"{nm}_V_x_{i}": o["V_x"][:, i] for i in range(params.q)}
             if o["pi"] is not None:
                 cols |= {f"{nm}_p_r_{k}": o["pi"][:, k] for k in range(params.K)}
-        out = pathlib.Path(args.output) if args.output else path.with_name(f"{path.stem}_filtered.csv")
+        out = (
+            pathlib.Path(args.output)
+            if args.output
+            else path.with_name(f"{path.stem}_filtered.csv")
+        )
         out.parent.mkdir(parents=True, exist_ok=True)
         pd.DataFrame(cols).to_csv(out, index=False)
 
         if args.json:
-            _dump_json({"model": label, "data": str(path), "N": int(len(Y)), "file": str(out),
-                        "results": table})
+            _dump_json(
+                {
+                    "model": label,
+                    "data": str(path),
+                    "N": int(len(Y)),
+                    "file": str(out),
+                    "results": table,
+                }
+            )
         else:
             print(f"model {label}, {len(Y)} observations from {path}")
-            columns = ["filter"] + [c for c in ("mse_x", "regime_error_rate",
-                                                "max_abs_diff_to_exact", "seconds")
-                                    if any(c in r for r in table)]
+            columns = ["filter"] + [
+                c
+                for c in ("mse_x", "regime_error_rate", "max_abs_diff_to_exact", "seconds")
+                if any(c in r for r in table)
+            ]
             _print_table(table, columns)
             print(f"wrote {out}")
         return 0
@@ -626,8 +683,11 @@ def main_compare(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--seeds", type=int, default=5, help="number of simulated sequences")
     parser.add_argument("--seed", type=int, default=0, help="first seed (seeds seed..seed+n-1)")
     parser.add_argument(
-        "--filters", "-f", default="all",
-        help="comma-separated list among " + ", ".join(FILTERS)
+        "--filters",
+        "-f",
+        default="all",
+        help="comma-separated list among "
+        + ", ".join(FILTERS)
         + "; 'all' for every applicable filter; 'auto' for exact (if AB holds), gpb2, imm",
     )
     parser.add_argument("--no-oracle", action="store_true", help="do not run the oracle")
@@ -653,11 +713,16 @@ def main_compare(argv: Sequence[str] | None = None) -> int:
             X = df[[f"x_{i}" for i in range(params.q)]].to_numpy(dtype=float)
             Y = df[[f"y_{i}" for i in range(params.s)]].to_numpy(dtype=float)
             R = df["r"].to_numpy(dtype=int)
-            outs = {nm: run_filter(nm, params, Y, u, params_ref=p_ref, R=R,
-                                   n_particles=args.particles, seed=s) for nm in names}
+            outs = {
+                nm: run_filter(
+                    nm, params, Y, u, params_ref=p_ref, R=R, n_particles=args.particles, seed=s
+                )
+                for nm in names
+            }
             E_exact = outs["exact"]["E_x"] if "exact" in outs else None
-            per_seed += [{"seed": s, "filter": nm} | _scores(o, X, R, E_exact)
-                         for nm, o in outs.items()]
+            per_seed += [
+                {"seed": s, "filter": nm} | _scores(o, X, R, E_exact) for nm, o in outs.items()
+            ]
 
         frame = pd.DataFrame(per_seed)
         summary: list[dict[str, Any]] = []
@@ -679,17 +744,29 @@ def main_compare(argv: Sequence[str] | None = None) -> int:
 
         descriptions = FILTERS | {ORACLE: ORACLE_DESCRIPTION}
         if args.json:
-            _dump_json({"model": label, "N": args.N, "seeds": seeds, "results": summary,
-                        "filters": {nm: descriptions[nm] for nm in names},
-                        "file": args.output})
+            _dump_json(
+                {
+                    "model": label,
+                    "N": args.N,
+                    "seeds": seeds,
+                    "results": summary,
+                    "filters": {nm: descriptions[nm] for nm in names},
+                    "file": args.output,
+                }
+            )
         else:
-            print(f"model {label}, N = {args.N}, seeds {seeds[0]}..{seeds[-1]} "
-                  f"({len(seeds)} sequences)")
+            print(
+                f"model {label}, N = {args.N}, seeds {seeds[0]}..{seeds[-1]} "
+                f"({len(seeds)} sequences)"
+            )
             table = []
             for row in summary:
                 t: dict[str, Any] = {"filter": row["filter"]}
-                for key, head in (("mse_x", "MSE(X)"), ("regime_error_rate", "regime error"),
-                                  ("seconds", "time (s)")):
+                for key, head in (
+                    ("mse_x", "MSE(X)"),
+                    ("regime_error_rate", "regime error"),
+                    ("seconds", "time (s)"),
+                ):
                     if f"{key}_mean" in row:
                         t[head] = f"{row[f'{key}_mean']:.4g} ± {row[f'{key}_std']:.2g}"
                 if "max_abs_diff_to_exact" in row:
@@ -697,8 +774,10 @@ def main_compare(argv: Sequence[str] | None = None) -> int:
                 table.append(t)
             heads = ["filter", "MSE(X)", "regime error", "max |E - E_exact|", "time (s)"]
             _print_table(table, [h for h in heads if any(h in t for t in table)])
-            print("mean ± standard deviation over the seeds; a difference smaller than the "
-                  "standard deviation does not separate two filters.")
+            print(
+                "mean ± standard deviation over the seeds; a difference smaller than the "
+                "standard deviation does not separate two filters."
+            )
             if args.output:
                 print(f"wrote {args.output}")
         return 0
