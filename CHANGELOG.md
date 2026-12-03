@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   deviation, deviation from the exact filter, oracle bound) and `awesometmc-gui`. The reference filters
   start from the stationary law (`with_stationary_init`), the initial law of the exact filter. Tests in
   `tests/test_cli.py`; README section "Command-line interface".
+- **Documentation site** (MkDocs Material + mkdocstrings, sources in `apidoc/`, configuration `mkdocs.yml`,
+  extra `[docs]`): overview, installation, getting started, command-line tools, reproduction of Section V of
+  the paper, API reference generated from the docstrings, citing. Workflow `.github/workflows/docs.yml`
+  builds it with `mkdocs build --strict` on every push and pull request to main; its GitHub Pages deploy job
+  (on a published release or on demand) stays disabled until the repository variable `PAGES_ENABLED` is
+  set to `true`. `make docs` / `make docs-serve`.
 
 ## [3.5.0] — 2026-12-02
 
