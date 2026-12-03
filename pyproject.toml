@@ -30,8 +30,17 @@ dependencies = [
     "scipy>=1.14",
 ]
 
+[project.scripts]
+awesometmc-models   = "awesometmc.cli:main_models"
+awesometmc-simulate = "awesometmc.cli:main_simulate"
+awesometmc-filter   = "awesometmc.cli:main_filter"
+awesometmc-compare  = "awesometmc.cli:main_compare"
+awesometmc-check    = "awesometmc.cli:main_check"
+awesometmc-gui      = "awesometmc.cli:main_gui"
+
 [project.urls]
 Homepage = "https://github.com/SDerrode/awesomeTMC"
+Documentation = "https://sderrode.github.io/awesomeTMC/"
 Repository = "https://github.com/SDerrode/awesomeTMC"
 Issues = "https://github.com/SDerrode/awesomeTMC/issues"
 Changelog = "https://github.com/SDerrode/awesomeTMC/blob/main/CHANGELOG.md"
@@ -48,6 +57,14 @@ dev = [
     "pytest-qt>=4.4",
     "mypy>=1.10",
     "ruff>=0.6",
+]
+docs = [
+    # The documentation site: MkDocs + Material + mkdocstrings, built with
+    # `mkdocs build --strict` (CI `docs` job, .github/workflows/docs.yml).
+    "mkdocs>=1.6",
+    "mkdocs-material>=9.5",
+    "mkdocstrings>=0.26",
+    "mkdocstrings-python>=1.10",
 ]
 paper = [
     "matplotlib>=3.8",

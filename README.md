@@ -107,7 +107,8 @@ pip install awesomeTMC            # or "awesomeTMC[gui]" for the PyQt6 GUI
 
 The distribution is called `awesomeTMC`; the package it installs is imported as `awesometmc`
 (`from awesometmc.filter import GSSFilter`). The models of `awesometmc/models/`, the filters,
-the learning modules and the `python -m awesometmc.simulate` / `python -m awesometmc.filter.main` /
+the learning modules, the [command-line tools](#command-line-interface) (`awesometmc-simulate`,
+`awesometmc-filter`…) and the `python -m awesometmc.simulate` / `python -m awesometmc.filter.main` /
 `python -m awesometmc.gui.main` entry points are included; the paper experiments read data
 and write results relative to the repository, so they need a clone (below).
 
@@ -152,6 +153,56 @@ Override the bootstrap interpreter if needed: `make venv PYTHON_SYS=python3.12` 
 This error means `pip` is bound to a Python older than 3.11 (for instance the macOS system Python 3.9).
 Check with `pip --version`, then install from a venv created with Python >= 3.11
 (`source .venv/bin/activate && pip install -e ".[dev]"`, or `./.venv/bin/pip install -e ".[dev]"`).
+
+---
+
+## Command-line interface
+
+Installing the package (from PyPI or from a clone) puts six commands on the `PATH`.
+They work from any directory and only read and write the files they are given.
+
+| Command | Purpose |
+|---|---|
+| `awesometmc-models` | List the models that `--model` accepts by name, with K, q, s, p and whether the AB constraint holds |
+| `awesometmc-check` | Test the AB constraint of a model, its family (CGOMSM2, CGOMSM1) and its exactness domains (IMM, GPB2, constant gain, assumption (G)); exit status 0 if AB holds, 1 otherwise |
+| `awesometmc-simulate` | Simulate a model and write `n, r, x_0…, y_0…` (and `u_0…` with an input) to a CSV file |
+| `awesometmc-filter` | Filter the observations of a CSV file with the exact filter and/or the reference filters (GPB2, IMM, RBPF, regime-blind Kalman) |
+| `awesometmc-compare` | Simulate several sequences and compare the filters: mean ± standard deviation over the seeds of the MSE of X, of the regime error rate and of the time, and the largest deviation from the exact filter |
+| `awesometmc-gui` | Launch the graphical interface (needs `pip install "awesomeTMC[gui]"`) |
+
+```bash
+awesometmc-models
+awesometmc-check    --model M1                         # AB holds: exit status 0
+awesometmc-check    --model model_gss_K2_q2_s1         # AB violated: exit status 1
+awesometmc-simulate --model M1 -N 1000 --seed 0 -o m1.csv
+awesometmc-filter   --model M1 m1.csv --filters exact,gpb2,imm,rbpf -o m1_filtered.csv
+awesometmc-compare  --model M1 -N 500 --seeds 10
+```
+
+- `--model` takes a paper model (`M1`, `M2`, `M3`), a module of `awesometmc/models/`
+  (`model_gss_K2_q1_s1`…), or the path of a `.py` file that defines a `BaseGSSModel`
+  subclass (see [Adding a new model](#adding-a-new-model)). `--constraint` enforces the AB
+  constraint first, A(k) = Δ(k) Σ_V(k)⁻¹ C(k) and B(k) = Δ(k) Σ_V(k)⁻¹ D(k).
+- **Filters.** `exact` is `GSSFilter` in mode `ngh_kf` and requires the AB constraint;
+  `gpb2`, `imm`, `rbpf` and `kalman` are the reference filters of
+  `awesometmc/experiments/reference_filters.py`. The reference filters start from the
+  stationary law (`with_stationary_init`), which is the initial law of the exact filter: on a
+  model where a reference filter is exact (GPB2 on its domain), it then reproduces the exact
+  filter to machine precision from the first step. `--filters auto` (the default of
+  `awesometmc-filter`) runs `exact` when AB holds, plus `gpb2` and `imm`; `--filters all` (the
+  default of `awesometmc-compare`) runs every applicable filter. `awesometmc-compare` also runs
+  the oracle, a Kalman filter that knows the true regimes: a lower bound on the error, not a
+  usable filter (`--no-oracle` to skip it).
+- **Data files.** `awesometmc-filter` reads the columns `y_0…y_{s-1}` (`--y-columns` for
+  other names, e.g. real data) and, for a model with an exogenous input, `u_0…u_{p-1}`
+  (`--u-columns`). When the file also has the true state `x_0…` and regimes `r` (a simulated
+  file), the MSE of X and the regime error rate are reported. The output CSV has, per filter,
+  the columns `<filter>_E_x_i` (filtered mean), `<filter>_V_x_i` (posterior variance) and
+  `<filter>_p_r_k` (regime probability, not for `kalman`).
+- **Inputs.** For a model with input gains (p > 0), `--input` gives the exogenous input of
+  `awesometmc-simulate` and `awesometmc-compare` (`sin(50)`, `step(100)`, `gaussian(0.5)`,
+  `const(1.0)`, a CSV path…).
+- `--json` prints the result as JSON instead of a table; `--help` lists every option.
 
 ---
 
@@ -511,6 +562,16 @@ mypy                          # strict typing on awesometmc/utils/ab_constraint.
 The suite covers matrix diagnostics, parameter validation, the
 iterator-based simulator, reproducibility, CSV output, statistical sanity,
 exact-filter correctness, and the AB constraint computation.
+
+### Documentation site
+
+The documentation site (MkDocs Material + mkdocstrings) is built from `apidoc/`:
+
+```bash
+pip install -e ".[docs]"
+mkdocs serve            # preview at http://127.0.0.1:8000
+mkdocs build --strict   # what CI runs
+```
 
 ---
 

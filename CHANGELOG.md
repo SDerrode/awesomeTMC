@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Command-line tools** (`[project.scripts]`, module `awesometmc/cli.py`): `awesometmc-models` (models
+  accepted by `--model`), `awesometmc-check` (AB constraint, family and exactness domains of a model; exit
+  status 0 if AB holds, 1 otherwise), `awesometmc-simulate` (CSV `n, r, x_*, y_*[, u_*]`),
+  `awesometmc-filter` (exact filter and reference filters GPB2, IMM, RBPF, regime-blind Kalman on the
+  observations of a CSV file), `awesometmc-compare` (filters compared over several seeds, mean ± standard
+  deviation, deviation from the exact filter, oracle bound) and `awesometmc-gui`. The reference filters
+  start from the stationary law (`with_stationary_init`), the initial law of the exact filter. Tests in
+  `tests/test_cli.py`; README section "Command-line interface".
+
 ## [3.5.0] — 2026-12-02
 
 ### Changed
