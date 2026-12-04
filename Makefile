@@ -19,7 +19,7 @@ PIP        := $(PY) -m pip
 
 .DEFAULT_GOAL := help
 
-.PHONY: help venv install install-gui install-paper test cov lint fmt typecheck check clean
+.PHONY: help venv install install-gui install-paper install-docs test cov lint fmt typecheck check docs docs-serve clean
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -41,6 +41,9 @@ install-gui: $(PY) ## Editable install with GUI extras (PyQt6 + matplotlib)
 install-paper: $(PY) ## Editable install with paper-reproduction extras
 	$(PIP) install -e ".[paper]"
 
+install-docs: $(PY) ## Editable install with the docs extras (MkDocs Material + mkdocstrings)
+	$(PIP) install -e ".[docs]"
+
 test: ## Run the full pytest suite
 	$(PY) -m pytest
 
@@ -58,6 +61,12 @@ typecheck: ## Run mypy (strict on awesometmc/utils/ab_constraint.py)
 
 check: lint typecheck test ## Run lint + typecheck + tests (CI parity)
 
+docs: ## Build the documentation site in strict mode (site/)
+	$(VENV)/bin/mkdocs build --strict
+
+docs-serve: ## Preview the documentation site at http://127.0.0.1:8000
+	$(VENV)/bin/mkdocs serve
+
 clean: ## Remove caches and build artefacts
-	rm -rf .pytest_cache .ruff_cache .mypy_cache *.egg-info
+	rm -rf .pytest_cache .ruff_cache .mypy_cache *.egg-info site
 	find . -type d -name __pycache__ -prune -exec rm -rf {} +
