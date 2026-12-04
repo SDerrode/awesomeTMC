@@ -37,8 +37,8 @@ keywords:
   - ENSO
   - signal processing
 license: AGPL-3.0-or-later
-version: "3.5.0"
-date-released: "2026-12-02"
+version: "3.6.0"
+date-released: "2026-12-04"
 preferred-citation:
   type: generic
   title: "On a New Family of Models for Exact Fast Filtering in Gaussian Markov Switching Systems"

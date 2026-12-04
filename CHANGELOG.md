@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.6.0] — 2026-12-04
+
+Command-line tools and documentation site; no change in filtering or smoothing results.
+
 ### Added
 - **Command-line tools** (`[project.scripts]`, module `awesometmc/cli.py`): `awesometmc-models` (models
   accepted by `--model`), `awesometmc-check` (AB constraint, family and exactness domains of a model; exit
