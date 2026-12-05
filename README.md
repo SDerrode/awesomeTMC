@@ -501,6 +501,9 @@ The outputs are written to `results/tac_simulations/` (`--out` to change it):
   provisional USGS records may be revised); without the cache, they are downloaded again from
   waterservices.usgs.gov. `exp_d.json` records a SHA-256 fingerprint of the cache.
 
+Sections V-A to V-C can also be rerun from an AI agent through
+[markov-ts](https://github.com/SDerrode/markov-ts) (`tmc_reproduce_tac`); Section V-D is not covered there.
+
 ## Reproducing the exactness-domain paper
 
 The numbers and figures of *"When Are the IMM and GPB2 Filters Exact?"* (Lehmann & Derrode)
@@ -587,6 +590,32 @@ log_level = "INFO"    # DEBUG | INFO | WARNING | ERROR
 data_simulated  = "data/simulated"
 logs            = "logs"
 ```
+
+---
+
+## Use with an AI agent
+
+[markov-ts](https://github.com/SDerrode/markov-ts) is an MCP server that lets an AI agent (Claude, or any MCP
+client) drive awesomeTMC in natural language: check whether a switching model satisfies the AB constraint,
+simulate, compare the exact filter with IMM, GPB2 and RBPF over several seeds, filter observed data, and
+reproduce Sections V-A to V-C of the paper, with figures.
+
+```bash
+pip install "markov-ts[tmc]"
+claude mcp add markov-ts -- markov-ts
+```
+
+With Claude Code, also copy [`CLAUDE.md`](https://github.com/SDerrode/markov-ts/blob/main/examples/CLAUDE.md)
+into the folder you work from, so that questions on the papers go to markov-ts rather than to local files or
+the web.
+
+Example questions:
+
+- *"Does this model satisfy the AB constraint? Is the exact filter applicable?"*
+- *"Compare the exact filter with IMM and GPB2 on this model over 5 seeds."*
+- *"Reproduce Section V of the paper (families M and N)."*
+
+See the [markov-ts README](https://github.com/SDerrode/markov-ts#readme) for the full list of capabilities.
 
 ---
 
