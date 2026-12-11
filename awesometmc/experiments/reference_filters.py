@@ -88,6 +88,25 @@ def _kalman_exact_y_update(
     return z_post, 0.5 * (P_post + P_post.T), log_lik
 
 
+def _kalman_exact_y_update_batch(z_pred, P_pred, y, H):
+    """:func:`_kalman_exact_y_update` on a stack (M, dim, 1) / (M, dim, dim):
+    one batched Cholesky; per-item fallback if some S is singular."""
+    nu = y - H @ z_pred
+    S = H @ P_pred @ H.T
+    try:
+        L = np.linalg.cholesky(S)
+    except np.linalg.LinAlgError:
+        out = [_kalman_exact_y_update(z, P, y, H) for z, P in zip(z_pred, P_pred)]
+        return (np.array([o[0] for o in out]), np.array([o[1] for o in out]),
+                np.array([o[2] for o in out]))  # fmt: skip
+    a = np.linalg.solve(L, nu)
+    log_det = 2.0 * np.log(np.diagonal(L, axis1=-2, axis2=-1)).sum(-1)
+    log_lik = -0.5 * (S.shape[-1] * np.log(2.0 * np.pi) + log_det + (a * a).sum((-2, -1)))
+    Kg = np.linalg.solve(S, H @ P_pred).swapaxes(-1, -2)  # P Hᵀ S⁻¹
+    P_post = P_pred - Kg @ H @ P_pred
+    return z_pred + Kg @ nu, 0.5 * (P_post + P_post.swapaxes(-1, -2)), log_lik
+
+
 # ---------------------------------------------------------------------------
 # Stationary moments and stationary-init params
 # ---------------------------------------------------------------------------
@@ -306,16 +325,11 @@ def _moments_from_mix(weights, zs, Ps, regimes, q, K):
     """Collapse a weighted Gaussian Z-mixture to (E_x (q,), Var_x (q,q), pi (K,))."""
     w = np.asarray(weights, dtype=float)
     w = w / w.sum()
-    ex = np.zeros((q, 1))
-    for wi, zi in zip(w, zs):
-        ex += wi * zi[:q]
-    vx = np.zeros((q, q))
-    for wi, zi, Pi in zip(w, zs, Ps):
-        d = zi[:q] - ex
-        vx += wi * (Pi[:q, :q] + d @ d.T)
-    pr = np.zeros(K)
-    for wi, ri in zip(w, regimes):
-        pr[int(ri)] += wi
+    x = np.asarray(zs, dtype=float)[:, :q]  # (n, q, 1)
+    ex = np.einsum("i,iab->ab", w, x)
+    d = x - ex
+    vx = np.einsum("i,iab->ab", w, np.asarray(Ps, dtype=float)[:, :q, :q] + d @ d.swapaxes(1, 2))
+    pr = np.bincount(np.asarray(list(regimes), dtype=int), weights=w, minlength=K)
     return ex.ravel(), vx, pr
 
 
@@ -491,12 +505,15 @@ def rbpf_filter(params, ys, n_particles=1000, seed=0, resample_threshold=0.5, us
     us = np.asarray(us, dtype=float).reshape(N, p_in) if has_u else None
     Gin = [params.G(k) for k in range(K)] if has_u else None
 
+    Fa, ba, SWa = np.array(F), np.array(b), np.array(SW)  # (K, dim, dim) …
+    Ga = np.array(Gin) if has_u else None
+    cumP = np.cumsum(P, axis=1)
+
     # n = 0 : sample r_0 ~ π0, init each particle's Kalman state, weight by Λ.
+    # The M particles are updated as one stack (one batched Cholesky per step).
     y0 = ys[0].reshape(s, 1)
     r = rng.choice(K, size=M, p=pi0 / pi0.sum())
-    z, Pc, incr = [None] * M, [None] * M, np.zeros(M)
-    for p in range(M):
-        z[p], Pc[p], incr[p] = _kalman_exact_y_update(mu0[r[p]], Sig0[r[p]], y0, H)
+    z, Pc, incr = _kalman_exact_y_update_batch(np.array(mu0)[r], np.array(Sig0)[r], y0, H)
     loglik += _logsumexp(incr) - np.log(M)  # uniform prior weights 1/M
     logw = incr - _logsumexp(incr)
     W = np.exp(logw)
@@ -504,15 +521,14 @@ def rbpf_filter(params, ys, n_particles=1000, seed=0, resample_threshold=0.5, us
 
     for n in range(1, N):
         yn = ys[n].reshape(s, 1)
-        r = np.array([rng.choice(K, p=P[int(r[p])]) for p in range(M)])  # transition prior
-        incr = np.zeros(M)
-        for p in range(M):
-            k = int(r[p])
-            z_pred = F[k] @ z[p] + b[k]
-            if has_u:
-                z_pred = z_pred + Gin[k] @ us[n - 1].reshape(p_in, 1)  # u_{n-1}
-            P_pred = F[k] @ Pc[p] @ F[k].T + SW[k]
-            z[p], Pc[p], incr[p] = _kalman_exact_y_update(z_pred, 0.5 * (P_pred + P_pred.T), yn, H)
+        # transition prior, by inversion of each particle's row CDF
+        r = np.minimum((rng.random(M)[:, None] > cumP[r]).sum(axis=1), K - 1)
+        z_pred = Fa[r] @ z + ba[r]
+        if has_u:
+            z_pred = z_pred + Ga[r] @ us[n - 1].reshape(p_in, 1)  # u_{n-1}
+        P_pred = Fa[r] @ Pc @ Fa[r].swapaxes(1, 2) + SWa[r]
+        P_pred = 0.5 * (P_pred + P_pred.swapaxes(1, 2))
+        z, Pc, incr = _kalman_exact_y_update_batch(z_pred, P_pred, yn, H)
         loglik += _logsumexp(logw + incr)  # log Σ_p W_{n-1}[p] Λ_p
         logw = logw + incr
         logw -= _logsumexp(logw)
@@ -522,9 +538,7 @@ def rbpf_filter(params, ys, n_particles=1000, seed=0, resample_threshold=0.5, us
         if 1.0 / np.sum(W**2) < resample_threshold * M:
             pos = (rng.random() + np.arange(M)) / M
             idx = np.clip(np.searchsorted(np.cumsum(W), pos), 0, M - 1)
-            z = [z[i].copy() for i in idx]
-            Pc = [Pc[i].copy() for i in idx]
-            r = r[idx]
+            z, Pc, r = z[idx], Pc[idx], r[idx]
             logw = np.full(M, -np.log(M))
             W = np.exp(logw)
 
