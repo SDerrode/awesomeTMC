@@ -71,6 +71,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A simulated CSV is a valid `--input`**: its `u_*` columns are read.
 - **`constraint`** other than `None` or `"ab"` raises in `fit_supervised` and `fit_semi_supervised`
   (it was ignored); **`b_list`** is checked by `GSSParams` (length, shape, finite values).
+- **Study Efair**: panel (b) labelled "CGOMSM1" a model with B = 0 (X autonomous); it now says so.
+- **`make_paper_figures`** wrote into `manuscrits/papiers/CGOMSM2/figures/`, which no paper reads (its
+  figures are those of an earlier draft); it now writes into `results/earlier_draft/figures/`.
+
+### Changed
+- **GPB2 is about 2.7× faster** (`GSSFilter(mode="gpb2")`: the K² pairs are updated at once, one batched
+  Cholesky) and **the reference RBPF about 40× faster** (particles updated as one stack, same random
+  stream). Estimates are unchanged (to 5e-16 and 3e-15).
 
 ## [3.6.0] — 2026-12-04
 
