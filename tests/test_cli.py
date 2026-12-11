@@ -354,3 +354,28 @@ def test_legacy_simulate_honours_the_output_name(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "argv", [*argv, "--output", str(out), "-v", "0"])
     simulate.main()
     assert [p.name for p in (tmp_path / "out").iterdir()] == ["my_run.csv"]
+
+
+def test_broken_columns_are_refused_and_json_stays_valid(tmp_path, capsys):
+    """NaN in u, x or r was not detected (NaN scores, and --json wrote NaN,
+    which is not JSON); a simulated CSV could not be reused as --input."""
+    model = "model_gss_K2_q1_s1_consigne"
+    sim = tmp_path / "sim.csv"
+    assert cli.main_simulate(["-m", model, "-N", "40", "--seed", "1", "--input", "sin(10)",
+                              "-o", str(sim)]) == 0  # fmt: skip
+    again = tmp_path / "again.csv"  # the simulated CSV as --input: its u_0 column
+    assert cli.main_simulate(["-m", model, "-N", "40", "--seed", "2", "--input", str(sim),
+                              "-o", str(again)]) == 0  # fmt: skip
+    np.testing.assert_allclose(pd.read_csv(again)["u_0"], pd.read_csv(sim)["u_0"])
+    capsys.readouterr()
+    for col, value in (("u_0", np.nan), ("x_0", np.nan), ("r", np.nan), ("r", 0.5)):
+        df = pd.read_csv(sim)
+        df[col] = df[col].astype(float)
+        df.loc[3, col] = value
+        bad = tmp_path / f"bad_{col}.csv"
+        df.to_csv(bad, index=False)
+        assert cli.main_filter(["-m", model, str(bad)]) == 2, col
+        assert "error" in capsys.readouterr().err
+    cli._dump_json({"a": float("nan"), "b": [float("inf"), 1.0]})
+    out = capsys.readouterr().out
+    assert json.loads(out, parse_constant=lambda c: pytest.fail(c)) == {"a": None, "b": [None, 1.0]}

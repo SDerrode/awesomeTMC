@@ -75,7 +75,17 @@ def _waveform(name: str, args: list[float], N: int, rng: np.random.Generator) ->
 
 
 def _load_csv(path: pathlib.Path, N: int, p: int) -> np.ndarray:
-    """Load (N, p) input from a CSV; skip a non-numeric header row if present."""
+    """Load (N, p) input from a CSV; skip a non-numeric header row if present.
+    A CSV with a header naming u_0 … u_{p-1} (e.g. a simulated CSV) gives those columns."""
+    with open(path, encoding="utf-8") as fh:
+        header = [c.strip() for c in fh.readline().split(",")]
+    ucols = [f"u_{i}" for i in range(p)]
+    if all(c in header for c in ucols):
+        arr = np.loadtxt(path, delimiter=",", skiprows=1, ndmin=2)
+        arr = arr[:, [header.index(c) for c in ucols]]
+        if arr.shape[0] < N:
+            raise ValueError(f"CSV {path} has {arr.shape[0]} rows, need at least N={N}.")
+        return arr[:N]
     try:
         arr = np.loadtxt(path, delimiter=",")
     except ValueError:
