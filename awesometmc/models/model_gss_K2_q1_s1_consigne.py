@@ -14,8 +14,8 @@ matters.
 
 Example
 -------
-    python -m awesometmc.simulate --model model_gss_K2_q1_s1_consigne -N 500 \
-        --seed 0 --input "sin(80)"
+    awesometmc-simulate --model model_gss_K2_q1_s1_consigne -N 500 \
+        --seed 0 --input "sin(80)" -o sim.csv
 """
 
 from __future__ import annotations

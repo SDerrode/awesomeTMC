@@ -4,7 +4,7 @@ awesometmc/learning/supervised.py
 ==========================
 Supervised estimation of a GSS model from fully-observed (R, X, Y) data.
 
-Given a CSV produced by ``awesometmc.simulate`` (columns: n, r, x_0, …, x_{q-1},
+Given a CSV produced by ``awesometmc-simulate`` (columns: n, r, x_0, …, x_{q-1},
 y_0, …, y_{s-1}), this module estimates all model parameters by ordinary
 least squares (OLS) per regime, then optionally enforces the
 AB constraint A = Δ Σ_V⁻¹ C, B = Δ Σ_V⁻¹ D post-hoc,
@@ -495,7 +495,7 @@ def _generate_model_code(
     Render the source code for a :class:`BaseGSSModel` subclass.
 
     The generated file is self-contained and importable with
-    ``python -m awesometmc.simulate --model <file_stem> …``.
+    ``awesometmc-simulate --model <file_stem> …``.
     """
     K, q, s = params["K"], params["q"], params["s"]
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -738,7 +738,7 @@ def main() -> None:
 
     print(f"\nModel saved   : {out_path}")
     print(f"Class name    : {class_name}")
-    print(f"Use with      : python -m awesometmc.simulate --model {stem} -N 1000 --seed 42")
+    print(f"Use with      : awesometmc-simulate --model {stem} -N 1000 --seed 42")
 
     if args.verbose:
         print("\nEstimated P:")

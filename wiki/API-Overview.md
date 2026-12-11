@@ -14,8 +14,7 @@ awesometmc/
 ├── experiments/    # Paper-reproduction pipelines (§6, §7)
 ├── gui/            # PyQt6 interface (optional)
 ├── utils/          # Errors, matrix checks, AB constraint closed form
-├── simulate.py     # CLI: simulator
-└── filter/main.py  # CLI: filter
+└── cli.py          # Command-line tools (awesometmc-simulate, awesometmc-filter…)
 ```
 
 ## Core classes

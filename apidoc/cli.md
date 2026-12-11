@@ -173,7 +173,6 @@ awesometmc-gui --model model_gss_K2_q1_s1
 ## Other entry points
 
 The modules also have `python -m` entry points, which read `config.toml` and write their
-files under `data/` and `logs/`: `python -m awesometmc.simulate`,
-`python -m awesometmc.filter.main`, `python -m awesometmc.learning.supervised`,
+files under `data/` and `logs/`: `python -m awesometmc.learning.supervised`,
 `python -m awesometmc.learning.semi_supervised`, and the paper experiments of
 [Reproducing the paper](reproduce.md).

@@ -22,7 +22,7 @@ Gaussian Switching System framework.
 
 - **Filter** (`awesometmc/filter/`) — exact constant-gain optimal filter under
   AB, plus a general IMM mode for unconstrained models.
-- **Simulator** (`awesometmc/simulate.py`) — fast iterator-based generator of
+- **Simulator** (`awesometmc/classes/GSSSimulator.py`, `awesometmc-simulate`) — fast iterator-based generator of
   GSS trajectories.
 - **Learning** (`awesometmc/learning/`) — supervised OLS and semi-supervised
   Baum-Welch EM with three AB projection variants

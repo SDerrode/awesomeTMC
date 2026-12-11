@@ -6,20 +6,20 @@ scalar GSS model. Each command takes < 1 s.
 ## 1. Simulate a trajectory
 
 ```bash
-python -m awesometmc.simulate --model model_gss_K2_q1_s1 -N 1000 --seed 42
+awesometmc-simulate -m model_gss_K2_q1_s1 -N 1000 --seed 42 \
+    -o data/simulated/simulated_model_gss_K2_q1_s1_N1000_seed42.csv
 ```
 
-This writes
-`data/simulated/simulated_model_gss_K2_q1_s1_N1000_seed42.csv` with
-columns `n, r, x_0, y_0`.
+This writes the CSV with columns `n, r, x_0, y_0`.
 
 ## 2. Run the filter
 
 ```bash
-python -m awesometmc.filter.main --model model_gss_K2_q1_s1 -N 1000 --seed 42
+awesometmc-filter -m model_gss_K2_q1_s1 \
+    data/simulated/simulated_model_gss_K2_q1_s1_N1000_seed42.csv
 ```
 
-Writes a sibling CSV with the filtered means
+Prints the errors of each filter and writes a sibling CSV (`…_filtered.csv`) with the filtered means
 \(\hat x_n = \mathbb{E}[X_n \mid Y_{1:n}]\), posterior variances and
 regime probabilities.
 
@@ -43,7 +43,8 @@ the estimated parameters.
 ## 4. Refilter with the learned model
 
 ```bash
-python -m awesometmc.filter.main --model model_learned_K2 -N 1000 --seed 42
+awesometmc-filter -m model_learned_K2 \
+    data/simulated/simulated_model_gss_K2_q1_s1_N1000_seed42.csv
 ```
 
 Compare the resulting MSE against the oracle filter (step 2) — this is

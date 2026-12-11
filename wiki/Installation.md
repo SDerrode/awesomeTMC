@@ -60,11 +60,9 @@ pip install -e ".[gui,paper,dev]" # everything
 # Run the test suite (≈ 45 s, 235 tests)
 pytest
 
-# Smoke-test the simulator
-python -m awesometmc.simulate --model model_gss_K2_q1_s1 -N 100 --seed 0 --no-save
-
-# Smoke-test the filter
-python -m awesometmc.filter.main --model model_gss_K2_q1_s1 -N 100 --seed 0 --no-save
+# Smoke-test the simulator and the filter
+awesometmc-simulate -m model_gss_K2_q1_s1 -N 100 --seed 0 -o /tmp/smoke.csv
+awesometmc-filter -m model_gss_K2_q1_s1 /tmp/smoke.csv
 ```
 
 If `pytest` reports `235 passed` and the two CLI calls finish without
