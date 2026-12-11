@@ -682,7 +682,7 @@ class GSSFilter:
             mu_Y_r = self._mu_Y[r]  # (s, 1)
 
             # log p(y_1 | r_1=r) = log π_∞(r) + log N(y_1; µ_Y(r), Σ_YY(r))
-            log_w[r] = np.log(self._pi_inf[r] + 1e-300) + multivariate_normal.logpdf(
+            log_w[r] = _log0(self._pi_inf[r]) + multivariate_normal.logpdf(
                 y1.ravel(),
                 mean=mu_Y_r.ravel(),
                 cov=self._S_YY[r],
@@ -914,7 +914,7 @@ class GSSFilter:
             z.append(zk)
             Pc.append(Pk)
             ll[k] = lk
-        log_w = np.log(self._pi_start + 1e-300) + ll
+        log_w = _log0(self._pi_start) + ll
         lse = float(logsumexp(log_w))
         self._z, self._Pc = z, Pc
         self._pi = np.exp(log_w - lse)
@@ -942,7 +942,7 @@ class GSSFilter:
                 zk, Pk, lk = self._kalman_y_update(z_pred, P_pred)
                 z_pair[(j, k)], P_pair[(j, k)] = zk, Pk
                 w_jk = self._pi[j] * p.P[j, k]
-                log_w[j, k] = np.log(self._pi[j] + 1e-300) + np.log(p.P[j, k] + 1e-300) + lk
+                log_w[j, k] = _log0(self._pi[j]) + _log0(p.P[j, k]) + lk
                 y_pred = y_pred + w_jk * (self._H_obs @ z_pred)
 
         log_lik = float(logsumexp(log_w.ravel()))
@@ -1015,7 +1015,7 @@ class GSSFilter:
                 pr, log_norm[j, k] = _precompute_gaussian_logpdf(Sv[j, k])
                 prec[j, k, : pr.shape[0]] = pr  # fewer rows only for a singular Σ_V
         self._cprec, self._clog_norm = prec, log_norm
-        self._clogP = np.log(np.asarray(p.P, dtype=float) + 1e-300)
+        self._clogP = _log0(np.asarray(p.P, dtype=float))
 
         # initial law: Z_0 | r_0 = k ~ N(mu_z0(k), Sigma_z0(k))
         mu0 = np.array(self._mu_z0)[..., 0]  # (K, dim)
@@ -1059,7 +1059,7 @@ class GSSFilter:
         """Initial step: condition the stated initial law p(Z_0 | r_0) on y_1."""
         dev = y1.ravel()[None, :] - self._c0_my  # (K, s)
         white = np.einsum("kab,kb->ka", self._c0_prec, dev)
-        log_w = np.log(self._pi_start + 1e-300) + self._c0_log_norm - 0.5 * np.sum(white**2, axis=1)
+        log_w = _log0(self._pi_start) + self._c0_log_norm - 0.5 * np.sum(white**2, axis=1)
         lse = float(logsumexp(log_w))
         self._m_x = self._c0_mx + np.einsum("kab,kb->ka", self._c0_gain, dev)
         self._V_x = self._c0_V.copy()
@@ -1084,7 +1084,7 @@ class GSSFilter:
         nu = y[None, None, :] - y_pred
         white = np.einsum("jkab,jkb->jka", self._cprec, nu)
         log_w = (
-            np.log(self._pi + 1e-300)[:, None]
+            _log0(self._pi)[:, None]
             + self._clogP
             + self._clog_norm
             - 0.5 * np.sum(white**2, axis=2)
@@ -1295,6 +1295,13 @@ def _safe_solve(A: np.ndarray, B: np.ndarray) -> np.ndarray:
         logger.warning("_safe_solve: singular matrix, falling back to lstsq.")
         X, *_ = np.linalg.lstsq(A, B, rcond=None)
         return X
+
+
+def _log0(x):
+    """Log of probabilities with log 0 = -inf: a forbidden transition or an
+    impossible regime stays impossible (a 1e-300 floor made it merely rare)."""
+    with np.errstate(divide="ignore"):
+        return np.log(x)
 
 
 def _sym(M: np.ndarray) -> np.ndarray:

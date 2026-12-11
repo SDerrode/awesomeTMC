@@ -69,6 +69,7 @@ from __future__ import annotations
 import numpy as np
 
 from awesometmc.classes.PairGSSParams import PairGSSParams
+from awesometmc.filter.gss_filter import _log0
 
 __all__ = [
     "regime_smoother",
@@ -123,6 +124,14 @@ def _logsumexp(a: np.ndarray) -> float:
     if not np.isfinite(m):
         return m
     return m + float(np.log(np.exp(a - m).sum()))
+
+
+def _lse(a: np.ndarray, axis: int) -> np.ndarray:
+    """logsumexp along one axis; an all -inf slice gives -inf."""
+    m = a.max(axis=axis, keepdims=True)
+    m = np.where(np.isfinite(m), m, 0.0)
+    with np.errstate(divide="ignore"):
+        return np.log(np.exp(a - m).sum(axis=axis)) + np.squeeze(m, axis=axis)
 
 
 def _pi0(params) -> np.ndarray:
@@ -183,7 +192,7 @@ def _first_slice(params, ys):
             params.mu_z0(k).reshape(dim, 1), params.Sigma_z0(k), y0, H
         )
         m0[k], P0[k] = z[:q], P[:q, :q]
-        la[k] = float(np.log(pi0[k] + 1e-300) + ll)
+        la[k] = float(_log0(pi0[k]) + ll)
     return m0, P0, la
 
 
@@ -195,34 +204,30 @@ def _forward_backward(la, log_ker):
 
     Returns ``(gamma (N,K), gamma_pair (N−1,K,K), log_lik)`` with
     γ_n(k) = p(r_n = k | y_{1:N}), γ_n(j,k) = p(r_n = j, r_{n+1} = k | y_{1:N})
-    and log_lik = log p(y_{1:N}). Per-step rescaling keeps everything finite;
-    the common factors cancel in γ and the pairs.
+    and log_lik = log p(y_{1:N}). The recursions run in the log domain: a
+    forbidden transition (log 0 = -inf) next to a likely one would underflow a
+    rescaled linear pass to 0/0.
     """
     Nm1, K, _ = log_ker.shape
     N = Nm1 + 1
-    lse0 = _logsumexp(la)
-    log_lik = lse0
-    alpha = np.zeros((N, K))
-    alpha[0] = np.exp(la - lse0)
-    Ker = np.zeros_like(log_ker)
+    lalpha = np.zeros((N, K))
+    log_lik = _logsumexp(la)
+    lalpha[0] = la - log_lik
     for n in range(Nm1):
-        m = float(log_ker[n].max())
-        Ker[n] = np.exp(log_ker[n] - m)
-        v = alpha[n] @ Ker[n]
-        cn = float(v.sum())
-        alpha[n + 1] = v / cn
-        log_lik += np.log(cn) + m
-    beta = np.zeros((N, K))
-    beta[N - 1] = 1.0
+        lv = _lse(lalpha[n][:, None] + log_ker[n], axis=0)
+        cn = _logsumexp(lv)
+        lalpha[n + 1] = lv - cn
+        log_lik += cn
+    lbeta = np.zeros((N, K))
     for n in range(N - 2, -1, -1):
-        beta[n] = Ker[n] @ beta[n + 1]
-        beta[n] /= beta[n].max()
-    gamma = alpha * beta
-    gamma /= gamma.sum(axis=1, keepdims=True)
+        lb = _lse(log_ker[n] + lbeta[n + 1][None, :], axis=1)
+        lbeta[n] = lb - lb.max()
+    lg = lalpha + lbeta
+    gamma = np.exp(lg - _lse(lg, axis=1)[:, None])
     gamma_pair = np.zeros((Nm1, K, K))
     for n in range(Nm1):
-        gp = (alpha[n][:, None] * Ker[n]) * beta[n + 1][None, :]
-        gamma_pair[n] = gp / gp.sum()
+        lp = lalpha[n][:, None] + log_ker[n] + lbeta[n + 1][None, :]
+        gamma_pair[n] = np.exp(lp - _logsumexp(lp))
     return gamma, gamma_pair, log_lik
 
 
@@ -237,7 +242,7 @@ def _log_kernel_c0(params, ys_):
     K, s = params.K, params.s
     N = ys_.shape[0]
     _, _, _, D, SV, _, bY = _blocks(params)
-    logP = np.log(params.P + 1e-300)
+    logP = _log0(params.P)
     log_ker = np.zeros((N - 1, K, K))
     for n in range(N - 1):
         y0 = ys_[n].reshape(s, 1)
@@ -262,7 +267,7 @@ def _log_kernel_c0_pair(params, ys_):
     log_norm = -0.5 * s * _LOG_2PI - np.log(np.diagonal(chol, axis1=-2, axis2=-1)).sum(axis=-1)
     dev = ys_[1:, None, None, :] - (np.einsum("jkab,nb->njka", D, ys_[:-1]) + bY)
     white = np.linalg.solve(chol[None], dev[..., None])[..., 0]
-    return np.log(params.P + 1e-300) + log_norm - 0.5 * np.sum(white**2, axis=-1)
+    return _log0(params.P) + log_norm - 0.5 * np.sum(white**2, axis=-1)
 
 
 def _readout_ab(params, ys_, m0):
@@ -325,7 +330,7 @@ def _log_kernel_pairs(params, ys_, m_read, S):
     K, s = params.K, params.s
     N = ys_.shape[0]
     _, _, C, D, _, _, bY = _blocks(params)
-    logP = np.log(params.P + 1e-300)
+    logP = _log0(params.P)
     log_ker = np.zeros((N - 1, K, K))
     for n in range(N - 1):
         t = min(n, 1)
@@ -504,7 +509,7 @@ def reweight_smoother(params, ys):
             params.mu_z0(k).reshape(dim, 1), params.Sigma_z0(k), y0, H
         )
         zs[k], Ps[k] = z, Pc
-        la[k] = float(np.log(pi0[k] + 1e-300) + ll)
+        la[k] = float(_log0(pi0[k]) + ll)
     al = np.exp(la - la.max())
     al /= al.sum()
     xs = np.zeros((N, K, q))
@@ -524,7 +529,7 @@ def reweight_smoother(params, ys):
             z_pred = F[k] @ z0 + b[k]
             P_pred = F[k] @ P0 @ F[k].T + SW[k]
             nzs[k], nPs[k], ll = _kalman_exact_y_update(z_pred, 0.5 * (P_pred + P_pred.T), yn, H)
-            nla[k] = float(np.log(cbar + 1e-300) + ll)
+            nla[k] = float(_log0(cbar) + ll)
         zs, Ps = nzs, nPs
         al = np.exp(nla - nla.max())
         al /= al.sum()

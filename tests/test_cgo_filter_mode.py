@@ -165,3 +165,33 @@ def test_posterior_variance_is_positive_definite():
     _, _, ys = _simulate(pair, 150, seed=9)
     for r in _filter(pair, ys, mode="cgo"):
         assert np.linalg.eigvalsh(r.Var_x).min() > 0.0
+
+
+def test_forbidden_transition_stays_forbidden_after_an_outlier():
+    """Left-to-right chain (P[0,1] = 0, start in regime 0): an outlier that
+    regime 1 would explain must not move the posterior to that unreachable
+    regime. A 1e-300 floor on log P made the transition merely rare and put
+    all the weight on regime 1 (log-likelihood -691 instead of -5003)."""
+    from awesometmc.classes.FMatrix import FMatrix
+    from awesometmc.classes.GSSParams import GSSParams
+    from awesometmc.classes.NoiseCovariance import GSSNoiseCovariance
+    from awesometmc.filter import regime_smoother
+
+    one = lambda x: np.array([[x]], dtype=float)  # noqa: E731
+    params = GSSParams(
+        K=2, q=1, s=1, P=np.array([[1.0, 0.0], [0.5, 0.5]]), pi0=np.array([1.0, 0.0]),
+        f_matrix=FMatrix(K=2, q=1, s=1, A_list=[one(0.5)] * 2, B_list=[one(0.0)] * 2,
+                         C_list=[one(0.0)] * 2, D_list=[one(0.0)] * 2),
+        noise_cov=GSSNoiseCovariance(K=2, q=1, s=1, Sigma_U_list=[one(1.0)] * 2,
+                                     Delta_list=[one(0.0)] * 2, Sigma_V_list=[one(1.0)] * 2),
+        mu_z0_list=[np.zeros((2, 1))] * 2, Sigma_z0_list=[np.eye(2)] * 2,
+        b_list=[np.zeros((2, 1)), np.array([[0.0], [100.0]])],
+    )  # fmt: skip
+    ys = np.array([[0.0], [0.1], [100.0]])
+    for mode in ("gpb2", "cgo"):
+        res = _filter(params, ys, mode=mode)
+        assert np.allclose(res[-1].pi, [1.0, 0.0])
+        assert sum(r.log_lik for r in res) == pytest.approx(-5002.7618156, abs=1e-6)
+    gamma, _, log_lik = regime_smoother(params, ys, kernel="c0")
+    assert np.allclose(gamma, [[1.0, 0.0]] * 3)
+    assert log_lik == pytest.approx(-5002.7618156, abs=1e-6)
