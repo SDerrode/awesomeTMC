@@ -1219,12 +1219,15 @@ class GSSMainWindow(QMainWindow):
 
         q, s = self._q, self._s
         header = ["n", "r"] + [f"x_{i}" for i in range(q)] + [f"y_{i}" for i in range(s)]
+        u = self._state.u
+        us = np.asarray(u).reshape(len(ns), -1) if u is not None else np.zeros((len(ns), 0))
+        header += [f"u_{i}" for i in range(us.shape[1])]
 
         with filepath.open("w", newline="") as fh:
             writer = csv.writer(fh)
             writer.writerow(header)
-            for n, r, x_row, y_row in zip(ns, rs, xs, ys):
-                writer.writerow([n, r] + list(x_row) + list(y_row))
+            for n, r, x_row, y_row, u_row in zip(ns, rs, xs, ys, us):
+                writer.writerow([n, r] + list(x_row) + list(y_row) + list(u_row))
 
         QMessageBox.information(
             self,
@@ -1329,6 +1332,7 @@ class GSSMainWindow(QMainWindow):
                 if has_x
                 else None
             )
+            us = self._csv_input(rows, headers)
 
         except Exception as exc:  # noqa: BLE001
             QMessageBox.critical(self, "Load error", str(exc))
@@ -1343,11 +1347,12 @@ class GSSMainWindow(QMainWindow):
             ys,
             params=live_params,
             signature=self._params_signature(),
+            u=us,
         )
         self._refresh_filter_button_drift_indicator()
 
         self._plot_panel.clear_filter_overlay()
-        self._plot_panel.update_plots(ns, rs, xs, ys, self._K)
+        self._plot_panel.update_plots(ns, rs, xs, ys, self._K, u=us)
 
         self._btn_filter.setEnabled(self._state.can_filter())
         self._btn_save.setEnabled(False)  # nothing new generated
@@ -1412,6 +1417,10 @@ class GSSMainWindow(QMainWindow):
             arrays[f"_SW_{k}"] = SW_list[k]
             arrays[f"_mu_{k}"] = mu_list[k] if mu_list else np.zeros((q + s, 1))
             arrays[f"_b_{k}"] = b_list[k] if b_list else np.zeros((q + s, 1))
+        G_list = self._param_panel.get_G_r_list()  # None when autonomous
+        arrays["_p_in"] = np.array(0 if G_list is None else G_list[0].shape[1])
+        for k, G in enumerate(G_list or []):
+            arrays[f"_G_{k}"] = G
 
         has_data = self._state.has_data()
         arrays["_has_data"] = np.array(has_data)
@@ -1424,6 +1433,8 @@ class GSSMainWindow(QMainWindow):
             arrays["_has_xs"] = np.array(has_xs)
             arrays["_xs"] = xs if has_xs else np.zeros(0, dtype=np.float64)
             arrays["_seed"] = np.array(seed_used if seed_used is not None else -1, dtype=np.int64)
+            if self._state.u is not None:
+                arrays["_us"] = np.asarray(self._state.u, dtype=float)
 
         has_filt = self._state.has_filter() and self._state.filter_E_xs is not None
         arrays["_has_filter"] = np.array(has_filt)
@@ -1486,6 +1497,9 @@ class GSSMainWindow(QMainWindow):
             SW_list = [npz[f"_SW_{k}"] for k in range(K)]
             mu_list = [npz[f"_mu_{k}"] for k in range(K)]
             b_list = [npz[f"_b_{k}"] for k in range(K)]
+            p_in = int(npz["_p_in"]) if "_p_in" in npz else 0  # older sessions: no input
+            self._set_input_dim(p_in)
+            G_list = [npz[f"_G_{k}"] for k in range(K)] if p_in > 0 else [None] * K
 
             A_list = [f[:q, :q] for f in F_list]
             B_list = [f[:q, q:] for f in F_list]
@@ -1498,7 +1512,9 @@ class GSSMainWindow(QMainWindow):
             fm = FMatrix(K, q, s, A_list, B_list, C_list, D_list)
             nc = GSSNoiseCovariance(K, q, s, SU_list, Dl_list, SV_list)
             for k in range(K):
-                self._param_panel.set_state_params(k, fm.F(k), nc.Sigma_W(k), mu_list[k], b_list[k])
+                self._param_panel.set_state_params(
+                    k, fm.F(k), nc.Sigma_W(k), mu_list[k], b_list[k], G_list[k]
+                )
 
             # Align each regime's AB checkbox with the loaded data: lock the
             # regimes whose A, B already satisfy the closed form, leave the
@@ -1555,7 +1571,8 @@ class GSSMainWindow(QMainWindow):
                 seed_val = seed_val if seed_val >= 0 else None
 
                 live_params = self._build_gss_params()
-                self._state.store_data(ns, rs, xs_arr, ys_arr, seed_val)
+                u_arr = npz["_us"] if "_us" in npz else None
+                self._state.store_data(ns, rs, xs_arr, ys_arr, seed_val, u=u_arr)
                 self._state.params = live_params
                 self._state.params_signature = self._params_signature()
 
@@ -1798,6 +1815,19 @@ class GSSMainWindow(QMainWindow):
         self._settings().remove("recent_sessions")
         self._rebuild_recent_session_menu()
 
+    def _csv_input(self, rows: list[dict], headers: list[str]) -> np.ndarray | None:
+        """The input u_0 … u_{p-1} of a loaded CSV (p from the model), or None.
+        A model with an input refuses a CSV without it: filtering with u = 0
+        would be silently wrong."""
+        p_in = self._input_dim_spin.value()
+        if p_in == 0:
+            return None
+        ucols = [f"u_{i}" for i in range(p_in)]
+        missing = [c for c in ucols if c not in headers]
+        if missing:
+            raise ValueError(f"the model has an input (p = {p_in}): missing column(s) {missing}")
+        return np.array([[float(row[c]) for c in ucols] for row in rows])
+
     def _load_csv_from(self, path: str) -> None:
         """Load a CSV directly (called from Recent CSV menu)."""
         # Temporarily patch QFileDialog to return the known path
@@ -1840,17 +1870,18 @@ class GSSMainWindow(QMainWindow):
                 if has_x
                 else None
             )
+            us = self._csv_input(rows, headers)
         except Exception as exc:  # noqa: BLE001
             QMessageBox.critical(self, "Load error", str(exc))
             return
 
         live_params = self._build_gss_params()
         self._state.load_external(
-            ns, rs, xs, ys, params=live_params, signature=self._params_signature()
+            ns, rs, xs, ys, params=live_params, signature=self._params_signature(), u=us
         )
         self._refresh_filter_button_drift_indicator()
         self._plot_panel.clear_filter_overlay()
-        self._plot_panel.update_plots(ns, rs, xs, ys, self._K)
+        self._plot_panel.update_plots(ns, rs, xs, ys, self._K, u=us)
         self._btn_filter.setEnabled(self._state.can_filter())
         self._btn_save.setEnabled(False)
         self._btn_export_plots.setEnabled(True)
@@ -2193,6 +2224,17 @@ class GSSMainWindow(QMainWindow):
             self._input_const_spins.append(spin)
         self._input_const_layout.addStretch()
 
+    def _set_input_dim(self, p_in: int) -> None:
+        """Set the input dimension p everywhere (spinbox, G_r editors, plots)."""
+        blocked = self._input_dim_spin.blockSignals(True)
+        self._input_dim_spin.setValue(p_in)
+        self._input_dim_spin.blockSignals(blocked)
+        self._param_panel.set_input_dim(p_in)
+        self._plot_panel.set_input_dim(p_in)
+        self._rebuild_const_spins(p_in)
+        self._consigne_frame.setVisible(p_in > 0)
+        self._on_input_mode_changed()
+
     def _on_input_dim_changed(self, p: int) -> None:
         """React to the input-dim spinbox: rebuild G_r editors + consigne panel."""
         self._param_panel.set_input_dim(p)
@@ -2524,15 +2566,7 @@ class GSSMainWindow(QMainWindow):
             # G_r editors exist before set_state_params populates them. None /
             # absent ⇒ autonomous (p=0), exactly as before.
             G_list = p.get("G_list")
-            p_in = 0 if G_list is None else int(np.asarray(G_list[0]).shape[1])
-            blocked = self._input_dim_spin.blockSignals(True)
-            self._input_dim_spin.setValue(p_in)
-            self._input_dim_spin.blockSignals(blocked)
-            self._param_panel.set_input_dim(p_in)
-            self._plot_panel.set_input_dim(p_in)
-            self._rebuild_const_spins(p_in)
-            self._consigne_frame.setVisible(p_in > 0)
-            self._on_input_mode_changed()
+            self._set_input_dim(0 if G_list is None else int(np.asarray(G_list[0]).shape[1]))
 
             mu_list = p.get("mu_z0_list")
             b_list = p.get("b_list")
