@@ -14,8 +14,8 @@ authors:
 repository-code: "https://github.com/SDerrode/awesomeTMC"
 identifiers:
   - type: doi
-    value: "10.5281/zenodo.25088885"
-    description: "Archived snapshot of this exact version (v4.0.0) on Zenodo."
+    value: "10.5281/zenodo.25104807"
+    description: "Archived snapshot of this exact version (v4.1.0) on Zenodo."
   - type: doi
     value: "10.5281/zenodo.23081190"
     description: "Concept DOI: always resolves to the latest archived version on Zenodo."
