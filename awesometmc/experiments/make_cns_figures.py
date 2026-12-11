@@ -218,7 +218,7 @@ def figure_uniformity(outdir: Path):
     row = [r"$C_1=0$", r"$A_1=M_1C_1$"]
     col = [r"$C_2=0$", r"$A_2=M_2C_2$"]
     diag_txt = "GPB2 exact" "\n" r"$\sim\!10^{-15}$"
-    off_txt = "GPB2 biased" "\n" r"up to $5.6\times10^{-3}$"
+    off_txt = "GPB2 biased"
     ok, bad = "#DFF0E4", "#FBE0DE"
     okl, badl = "#2E7D4F", "#B3403A"
 

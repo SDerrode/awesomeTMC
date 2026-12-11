@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **`uniformity.pdf` (TSP exactness paper), panel (a)**: the off-diagonal cells said "GPB2 biased up
+  to 5.6e-3", a maximum over 6 draws from an earlier run that matches neither panel (b) (median over
+  25 draws, peak 2.2e-3) nor the paper's table; they now say "GPB2 biased". Panel (b) is unchanged.
+
 ## [4.0.0] — 2026-12-11
 
 Code audit release. **Breaking:** `python -m awesometmc.simulate` and `python -m awesometmc.filter.main`
