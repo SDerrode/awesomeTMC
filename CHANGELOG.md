@@ -12,6 +12,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to 5.6e-3", a maximum over 6 draws from an earlier run that matches neither panel (b) (median over
   25 draws, peak 2.2e-3) nor the paper's table; they now say "GPB2 biased". Panel (b) is unchanged.
 
+### Fixed
+- **GUI: filtering in GPB2 mode crashed the application** (`KeyError: 'mu_Y_jk'`): the Predicted-Y
+  panel, which only the CGOMSM2 filter feeds, is now skipped in the other modes.
+- **GUI: matrix cells kept only 6 digits.** Values were read back from the displayed text, so the
+  uniform P was rejected for K = 3 or 6 (Simulate disabled), and 3 of the 5 shipped models fell off the
+  AB constraint (residual 2.5e-6) and were flagged "not a valid CGOMSM2". Cells now keep the exact float
+  until the user types a new value, and P uses the library's row-sum tolerance (1e-10).
+- **GUI: "Export model" dropped the input gains `G_list`** and rounded every value to 8 digits; the
+  exported file now writes `G_list` and exact floats.
+- **GUI: the Randomize button broke the AB constraint** while its box stayed checked; A and B are now
+  recomputed after a random draw.
+
 ## [4.0.0] — 2026-12-11
 
 Code audit release. **Breaking:** `python -m awesometmc.simulate` and `python -m awesometmc.filter.main`

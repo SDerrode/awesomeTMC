@@ -279,3 +279,72 @@ class TestInputPersistence:
         win._state.u = None
         win._load_csv_from(str(csv_path))
         np.testing.assert_allclose(win._state.u, U)
+
+
+# ---------------------------------------------------------------------------
+# Audit fixes: GPB2 filtering, exact cell values, model export, Randomize
+# ---------------------------------------------------------------------------
+
+
+class TestAuditGuiFixes:
+    def test_gpb2_filter_does_not_crash(self, qtbot):
+        # gpb2 leaves cond_moments empty; the Predicted-Y panel used to KeyError
+        from awesometmc.models.presets import PRESETS
+
+        win = GSSMainWindow(K=2, q=1, s=1, P=_P)
+        qtbot.addWidget(win)
+        win._load_model(PRESETS[0].load())
+        win._on_simulate_single()
+        qtbot.waitUntil(win._state.has_data, timeout=20000)
+        win._mode_combo.setCurrentIndex(win._mode_combo.findData("gpb2"))
+        win._on_filter()
+        qtbot.waitUntil(win._btn_filter.isEnabled, timeout=20000)
+        assert win._filter_worker.cond_moments == {}
+
+    def test_uniform_P_with_K3_is_valid(self, qtbot):
+        # 1/3 shown as 0.333333 used to miss the row-sum test by 1e-6
+        win = GSSMainWindow(K=3, q=1, s=1, P=np.full((3, 3), 1 / 3))
+        qtbot.addWidget(win)
+        assert win._p_widget.is_valid()
+        np.testing.assert_array_equal(win._p_widget.get_matrix(), np.full((3, 3), 1 / 3))
+
+    def test_loaded_preset_keeps_exact_values(self, qtbot):
+        # values used to be read back rounded to 6 digits (AB residual 2.5e-6)
+        from awesometmc.models.presets import PRESETS
+
+        model = PRESETS[0].load()
+        win = GSSMainWindow(K=2, q=1, s=1, P=_P)
+        qtbot.addWidget(win)
+        win._load_model(model)
+        p = model.get_params()
+        for k, F in enumerate(win._param_panel.get_F_list()):
+            np.testing.assert_array_equal(F[:1, :1], p["A_list"][k])
+            np.testing.assert_array_equal(F[1:, :1], p["C_list"][k])
+
+    def test_export_keeps_input_gains(self, qtbot):
+        win = GSSMainWindow(K=2, q=1, s=1, P=_P)
+        qtbot.addWidget(win)
+        win._input_dim_spin.setValue(1)
+        G = [np.array([[0.3], [-0.2]]), np.array([[1.3], [0.7]])]
+        for k in range(2):
+            win._param_panel._state_tabs[k].set_G_r(G[k])
+        ns: dict = {}
+        exec(win._generate_model_code("model_gss_exported"), ns)
+        params = ns["ModelGssExported"]().get_params()
+        for k in range(2):
+            np.testing.assert_array_equal(params["G_list"][k], G[k])
+        np.testing.assert_array_equal(params["P"], _P)
+
+    def test_randomize_keeps_the_AB_constraint(self, qtbot):
+        from awesometmc.utils.ab_constraint import compute_AB
+
+        win = GSSMainWindow(K=2, q=1, s=1, P=_P)
+        qtbot.addWidget(win)
+        tab = win._param_panel._state_tabs[0]
+        assert tab._constraint_AB_check.isChecked()
+        tab._randomize()
+        F = win._param_panel.get_F_list()[0]
+        SW = win._param_panel.get_Sigma_W_list()[0]
+        A, B = compute_AB(C=F[1:, :1], D=F[1:, 1:], Dt=SW[:1, 1:], SV=SW[1:, 1:])
+        np.testing.assert_allclose(F[:1, :1], A, atol=1e-12)
+        np.testing.assert_allclose(F[:1, 1:], B, atol=1e-12)

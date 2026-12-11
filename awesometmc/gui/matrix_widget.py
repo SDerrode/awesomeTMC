@@ -20,7 +20,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from awesometmc.utils.matrix_checks import CovarianceMatrix
+from awesometmc.utils.matrix_checks import _EPS_STOCH, CovarianceMatrix
 
 _COLOUR_BAD = QColor("#ff8888")  # invalid cell
 
@@ -38,6 +38,21 @@ _PILL_ERR = (
 # ---------------------------------------------------------------------------
 # MatrixTableWidget
 # ---------------------------------------------------------------------------
+
+
+def _cell_item(val: float) -> QTableWidgetItem:
+    """Cell showing *val* to 6 digits but keeping the exact float."""
+    item = QTableWidgetItem(f"{val:.6g}")
+    item.setData(Qt.ItemDataRole.UserRole, float(val))
+    return item
+
+
+def _cell_value(item: QTableWidgetItem) -> float:
+    """Exact float of a cell, unless the user has typed a new value."""
+    exact = item.data(Qt.ItemDataRole.UserRole)
+    if exact is not None and item.text() == f"{exact:.6g}":
+        return exact
+    return float(item.text())
 
 
 class MatrixTableWidget(QWidget):
@@ -144,7 +159,7 @@ class MatrixTableWidget(QWidget):
                 if item is None:
                     return None
                 try:
-                    mat[r, c] = float(item.text())
+                    mat[r, c] = _cell_value(item)
                 except ValueError:
                     return None
         return mat
@@ -155,7 +170,7 @@ class MatrixTableWidget(QWidget):
         try:
             for r in range(self._rows):
                 for c in range(self._cols):
-                    item = QTableWidgetItem(f"{mat[r, c]:.6g}")
+                    item = _cell_item(mat[r, c])
                     item.setTextAlignment(
                         Qt.AlignmentFlag.AlignCenter | Qt.AlignmentFlag.AlignVCenter
                     )
@@ -425,7 +440,7 @@ class StochasticMatrixWidget(QWidget):
                 if item is None:
                     return None
                 try:
-                    mat[r, c] = float(item.text())
+                    mat[r, c] = _cell_value(item)
                 except ValueError:
                     return None
         return mat
@@ -437,7 +452,7 @@ class StochasticMatrixWidget(QWidget):
             for r in range(self._K):
                 for c in range(self._K):
                     val = float(mat[r, c]) if r < mat.shape[0] and c < mat.shape[1] else 0.0
-                    item = QTableWidgetItem(f"{val:.6g}")
+                    item = _cell_item(val)
                     item.setTextAlignment(
                         Qt.AlignmentFlag.AlignCenter | Qt.AlignmentFlag.AlignVCenter
                     )
@@ -489,7 +504,7 @@ class StochasticMatrixWidget(QWidget):
         # 2) row sums ≈ 1
         for r in range(self._K):
             row_sum = mat[r].sum()
-            if abs(row_sum - 1.0) > 1e-6:
+            if abs(row_sum - 1.0) > _EPS_STOCH:
                 self._set_valid(False, f"Row {r}: sum = {row_sum:.4g} ≠ 1")
                 return
 
@@ -585,7 +600,7 @@ class VectorWidget(QWidget):
             if item is None:
                 return None
             try:
-                vec[r, 0] = float(item.text())
+                vec[r, 0] = _cell_value(item)
             except ValueError:
                 return None
         return vec
@@ -597,7 +612,7 @@ class VectorWidget(QWidget):
         try:
             for r in range(self._n):
                 val = flat[r] if r < len(flat) else 0.0
-                item = QTableWidgetItem(f"{val:.6g}")
+                item = _cell_item(val)
                 item.setTextAlignment(Qt.AlignmentFlag.AlignCenter | Qt.AlignmentFlag.AlignVCenter)
                 item.setBackground(QBrush(QColor("white")))
                 item.setForeground(QBrush(QColor("black")))
