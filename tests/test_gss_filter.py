@@ -599,3 +599,35 @@ class TestFilterModes:
         dev_ngh = float(np.abs(E_ngh - ref).max())
         assert dev_gpb2 < 1e-3, f"gpb2 should stay near the exact posterior: {dev_gpb2:.2e}"
         assert dev_gpb2 < 0.01 * dev_ngh, f"gpb2 {dev_gpb2:.2e} vs ngh_kf {dev_ngh:.2e}"
+
+
+@pytest.mark.parametrize("mode", ["gpb2", "cgo"])
+def test_var_x_survives_a_large_state_offset(mode):
+    """Shifting X by a constant (same in both regimes, C = 0) must not change
+    Var_x. Computed as E[XX^T] - E[X]E[X]^T it collapsed to 0 at |E[X]| ~ 1e7."""
+    from awesometmc.classes.FMatrix import FMatrix
+    from awesometmc.classes.NoiseCovariance import GSSNoiseCovariance
+
+    one = lambda x: np.array([[x]], dtype=float)  # noqa: E731
+
+    def model(shift):
+        return GSSParams(
+            K=2, q=1, s=1, P=np.array([[0.9, 0.1], [0.2, 0.8]]), pi0=None,
+            f_matrix=FMatrix(K=2, q=1, s=1, A_list=[one(0.5)] * 2, B_list=[one(0.2)] * 2,
+                             C_list=[one(0.0)] * 2, D_list=[one(0.5), one(0.2)]),
+            noise_cov=GSSNoiseCovariance(K=2, q=1, s=1, Sigma_U_list=[one(0.02), one(0.05)],
+                                         Delta_list=[one(0.0)] * 2, Sigma_V_list=[one(1.0)] * 2),
+            mu_z0_list=[np.array([[shift / 0.5], [0.0]])] * 2,  # X + 2*shift solves the shifted model
+            Sigma_z0_list=[np.eye(2)] * 2,
+            b_list=[np.array([[shift], [0.0]])] * 2,
+        )  # fmt: skip
+
+    ys = np.random.default_rng(0).normal(size=(30, 1))
+    filt = GSSFilter(model(1e8), mode=mode)  # |E[X]| ~ 2e8, Var(X | y) >= Sigma_U >= 0.02
+    for y in ys:
+        res = filt.step(y)
+        assert res.Var_x[0, 0] > 0.01
+    if mode == "cgo":  # exact centred mixture of the per-regime summaries
+        pi, m, V = filt.regime_summaries()
+        d = m[:, 0] - res.E_x[0, 0]
+        assert res.Var_x[0, 0] == pytest.approx(float(pi @ (V[:, 0, 0] + d**2)), rel=1e-9)
