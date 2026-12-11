@@ -1272,7 +1272,9 @@ class GSSFilter:
 
     @property
     def stationary_distribution(self) -> np.ndarray:
-        """Pre-computed stationary distribution π_∞ of the regime chain."""
+        """Stationary distribution π_∞ of the regime chain."""
+        if not hasattr(self, "_pi_inf"):  # only ngh_kf pre-computes it
+            self._pi_inf = self._p.stationary_distribution()
         return self._pi_inf
 
     def __repr__(self) -> str:

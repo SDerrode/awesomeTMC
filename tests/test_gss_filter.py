@@ -491,8 +491,10 @@ class TestStationaryMoments:
             np.testing.assert_allclose(ab.noise_cov.M(k), Kg, rtol=1e-6, atol=1e-9)
             np.testing.assert_allclose(ab.noise_cov.Gamma(k), Ppost, rtol=1e-6, atol=1e-9)
 
-    def test_stationary_distribution_exposed(self, params):
-        filt = GSSFilter(params, mode="ngh_kf")
+    @pytest.mark.parametrize("mode", ["ngh_kf", "gpb2", "cgo"])
+    def test_stationary_distribution_exposed(self, params, mode):
+        """Available in every mode (gpb2 and cgo raised AttributeError)."""
+        filt = GSSFilter(params, mode=mode)
         pi_inf = filt.stationary_distribution
         assert pi_inf.shape == (params.K,)
         assert abs(pi_inf.sum() - 1.0) < 1e-12
