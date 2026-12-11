@@ -384,6 +384,12 @@ class TestFmtArr:
         result = eval(code, {"np": np})
         np.testing.assert_allclose(result, arr, atol=1e-12)
 
+    def test_round_trip_is_exact(self):
+        """A written model must reload bit for bit (10 digits put a fitted AB
+        model off the AB constraint by 5e-10)."""
+        arr = np.random.default_rng(0).normal(size=(3, 3)) / 7.0
+        np.testing.assert_array_equal(eval(_fmt_arr(arr), {"np": np}), arr)
+
 
 class TestFmtList:
     def test_single_array(self):

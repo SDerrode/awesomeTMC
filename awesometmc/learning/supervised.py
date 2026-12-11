@@ -457,14 +457,15 @@ def _fmt_arr(arr: np.ndarray) -> str:
     Format a 2-D numpy array as a compact ``np.array(…)`` literal.
 
     Continuation rows are aligned under the opening bracket, matching the
-    style produced by the awesomeTMC GUI.  Values are formatted with ``:.8g``
-    (up to 8 significant digits, no trailing zeros).
+    style produced by the awesomeTMC GUI.  Values are written with the
+    shortest repr that reads back to the same float, so a model file reloads
+    exactly (10 digits broke the AB constraint of a fitted model at 5e-10).
     """
     prefix = "np.array(["
     align = " " * len(prefix)
     rows = []
     for r in range(arr.shape[0]):
-        vals = ", ".join(f"{v:.10g}" for v in arr[r])
+        vals = ", ".join(repr(float(v)) for v in arr[r])
         rows.append(f"[{vals}]")
     inner = (",\n" + align).join(rows)
     return f"{prefix}{inner}])"
