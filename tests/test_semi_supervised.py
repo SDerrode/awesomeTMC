@@ -291,6 +291,20 @@ class TestWeightedFit:
 
 
 class TestEMRun:
+    @pytest.mark.parametrize("seed", [1, 2, 3])
+    def test_log_lik_monotone_on_short_series(self, true_params, tmp_path, seed):
+        """Short series (N = 200): refitting mu_z0 / Sigma_z0 inside the loop
+        lowered log L (by 0.041 at iteration 35 for seed 3)."""
+        from awesometmc.learning.supervised import _read_csv as rc
+
+        csv = GSSSimulator(true_params, N=200, seed=seed).run(output_dir=tmp_path, model_name="m")
+        _, xs, ys, _, _, _ = rc(csv)
+        _, info = _em_run(
+            np.hstack([xs, ys]), K=2, q=1, s=1, init_seed=0, constraint=None,
+            delta_zero=False, max_iter=60, tol=1e-10, verbose=False,
+        )  # fmt: skip
+        assert np.diff(info["log_lik_history"]).min() >= -1e-9
+
     def test_log_lik_monotone_no_constraint(self, simulated):
         """Without AB constraint, log L should be non-decreasing."""
         xs, ys, _, _ = simulated

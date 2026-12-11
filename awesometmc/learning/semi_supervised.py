@@ -572,16 +572,19 @@ def _em_run(
             SigW_list[k] = np.block([[SU, Dt], [Dt.T, SV]])
             b_list[k] = b_k
 
-        # μ_z0(k), Σ_z0(k) — weighted by γ_n(k)
-        for k in range(K):
-            w = gamma[:, k]
-            denom_k = w.sum()
-            if denom_k > _LOG_FLOOR:
-                mu = (w[:, None] * Z).sum(axis=0) / denom_k
-                centered = Z - mu
-                cov = (centered.T @ (w[:, None] * centered)) / denom_k
-                mu_z0_list[k] = mu.reshape(dim_z, 1)
-                Sigma_z0_list[k] = _nearest_spd(cov)
+    # μ_z0(k), Σ_z0(k): regime moments of Z weighted by the final γ_n(k). Set once,
+    # after the loop: they enter the likelihood only through the Z_0 term, so
+    # refitting them inside the loop is not an M-step and could lower log L.
+    gamma = np.exp(log_gamma)
+    for k in range(K):
+        w = gamma[:, k]
+        denom_k = w.sum()
+        if denom_k > _LOG_FLOOR:
+            mu = (w[:, None] * Z).sum(axis=0) / denom_k
+            centered = Z - mu
+            cov = (centered.T @ (w[:, None] * centered)) / denom_k
+            mu_z0_list[k] = mu.reshape(dim_z, 1)
+            Sigma_z0_list[k] = _nearest_spd(cov)
 
     # ----- Decompose final F / Σ_W into A,B,C,D / Σ_U,Δ,Σ_V -----
     # When constraint_each_iter is False and (constraint or delta_zero) is
