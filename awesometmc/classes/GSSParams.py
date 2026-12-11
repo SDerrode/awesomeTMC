@@ -106,6 +106,7 @@ class GSSParams:
         self._validate_noise_cov(noise_cov, K, q, s)
         self._validate_pi0(pi0, K)
         self._validate_initial_conditions(mu_z0_list, Sigma_z0_list, K, q + s)
+        self._validate_b_list(b_list, K, q + s)
         self._validate_G_list(G_list, K, q, s)
 
         self._K = int(K)
@@ -272,6 +273,20 @@ class GSSParams:
                 arr = np.asarray(arr)
                 if arr.shape != shape:
                     raise ParamError(f"{name}[{k}] must have shape {shape}, got {arr.shape}.")
+
+    @staticmethod
+    def _validate_b_list(b_list: list | None, K: int, dim_z: int) -> None:
+        if b_list is None:
+            return
+        if not isinstance(b_list, (list, tuple)) or len(b_list) != K:
+            length = len(b_list) if hasattr(b_list, "__len__") else "?"
+            raise ParamError(f"b_list must be a list of {K} arrays, got length {length}.")
+        for k, arr in enumerate(b_list):
+            arr = np.asarray(arr, dtype=float)
+            if arr.shape not in ((dim_z, 1), (dim_z,)):
+                raise ParamError(f"b_list[{k}] must have shape ({dim_z}, 1), got {arr.shape}.")
+            if not np.all(np.isfinite(arr)):
+                raise ParamError(f"b_list[{k}] is not finite.")
 
     @staticmethod
     def _validate_G_list(G_list: list | None, K: int, q: int, s: int) -> None:
