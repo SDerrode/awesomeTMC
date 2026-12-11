@@ -68,6 +68,7 @@ import numpy as np
 from awesometmc.classes.FMatrix import FMatrix
 from awesometmc.classes.GSSParams import GSSParams
 from awesometmc.classes.NoiseCovariance import GSSNoiseCovariance
+from awesometmc.experiments.cns_exactness import _rel
 from awesometmc.experiments.reference_filters import (
     exact_mixture_filter,
     gpb2_filter,
@@ -196,11 +197,6 @@ def spectral_radius(eps: float, kind: str = "straight") -> float:
         max(abs(np.linalg.eigvals(np.array([[b["A"][k], b["B"][k]], [b["C"][k], b["D"][k]]]))))
         for k in range(2)
     )
-
-
-def _rel(a, b):
-    a, b = np.asarray(a), np.asarray(b)
-    return float(np.max(np.abs(a - b)) / (np.max(np.abs(b)) + 1e-12))
 
 
 def run_eps(eps: float, p0: GSSParams, p1: GSSParams, n_seeds: int, kind: str = "straight") -> dict:
