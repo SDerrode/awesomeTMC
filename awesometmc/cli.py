@@ -581,7 +581,7 @@ def main_filter(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--u-columns",
         default=None,
-        help="input columns for a model with p > 0 (default u_0..u_{p-1} when present)",
+        help="input columns, required for a model with p > 0 (default u_0..u_{p-1})",
     )
     parser.add_argument("--particles", type=int, default=200, help="RBPF particles")
     parser.add_argument("--seed", type=int, default=0, help="RBPF random seed")
@@ -610,8 +610,7 @@ def main_filter(argv: Sequence[str] | None = None) -> int:
         U = None
         if params.p > 0:
             default_u = [f"u_{i}" for i in range(params.p)]
-            if args.u_columns or all(c in df.columns for c in default_u):
-                U = df[_columns(df, args.u_columns, default_u, "input")].to_numpy(dtype=float)
+            U = df[_columns(df, args.u_columns, default_u, "input")].to_numpy(dtype=float)
         xcols = [f"x_{i}" for i in range(params.q)]
         X = df[xcols].to_numpy(dtype=float) if all(c in df.columns for c in xcols) else None
         R = df["r"].to_numpy(dtype=int) if "r" in df.columns else None

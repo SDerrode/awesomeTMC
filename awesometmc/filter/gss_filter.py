@@ -1154,7 +1154,9 @@ class GSSFilter:
         q, s = p.q, p.s
         self.reset()
 
-        if u is not None and p.p > 0:
+        if u is not None and p.p == 0:
+            raise ValueError("an input u was given but the model has no input gain (p = 0)")
+        if u is not None:
             u = (
                 make_input(u, N, p.p, seed=seed)
                 if isinstance(u, str)
@@ -1218,7 +1220,12 @@ class GSSFilter:
         x_cols = [f"x_{i}" for i in range(q)]
         u_cols = [f"u_{i}" for i in range(p.p)]
         has_x = all(c in df_in.columns for c in x_cols)
-        has_u = p.p > 0 and all(c in df_in.columns for c in u_cols)
+        missing_u = [c for c in u_cols if c not in df_in.columns]
+        if missing_u:
+            raise ValueError(
+                f"the model has an input (p = {p.p}) but the data lack the columns {missing_u}"
+            )
+        has_u = p.p > 0
 
         rows: list[dict] = []
         for _, row_in in df_in.iterrows():

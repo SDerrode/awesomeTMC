@@ -24,6 +24,7 @@ import pathlib
 import tempfile
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from awesometmc.classes.GSSParams import GSSParams
@@ -293,6 +294,20 @@ class TestRunCsv:
 
         assert np.allclose(df_run["E_x_0"].values, df_csv["E_x_0"].values, atol=1e-12)
         assert np.allclose(df_run["p_r_0"].values, df_csv["p_r_0"].values, atol=1e-12)
+
+    def test_input_model_needs_its_input(self, params, tmp_path):
+        """An input model refuses a CSV without u_* columns, and run() refuses
+        an input for a model without one (both used to drop u silently)."""
+        from awesometmc.cli import load_params
+
+        model = load_params("model_gss_K2_q1_s1_consigne")[0]
+        sim_path, _ = GSSFilter(model).run(N=20, seed=1, u="sin(10)", output_dir=tmp_path)
+        bare = tmp_path / "no_u.csv"
+        pd.read_csv(sim_path).drop(columns="u_0").to_csv(bare, index=False)
+        with pytest.raises(ValueError, match="u_0"):
+            GSSFilter(model).run_csv(bare)
+        with pytest.raises(ValueError, match="no input gain"):
+            GSSFilter(params).run(N=20, seed=1, u="sin(10)", output_dir=tmp_path)
 
     def test_csv_has_sq_err_when_x_present(self, params):
         with tempfile.TemporaryDirectory() as tmp:

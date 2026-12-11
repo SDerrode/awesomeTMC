@@ -212,6 +212,10 @@ def test_filter_with_input_columns(tmp_path, capsys):
     assert cli.main_filter(["-m", model, str(data), "-f", "exact,gpb2", "--json"]) == 0
     res = {r["filter"]: r for r in _json(capsys)["results"]}
     assert res["gpb2"]["max_abs_diff_to_exact"] < 1e-10
+    # without its input column the file cannot be filtered (it used to run with u = 0)
+    pd.read_csv(data).drop(columns="u_0").to_csv(data, index=False)
+    assert cli.main_filter(["-m", model, str(data)]) == 2
+    assert "u_0" in capsys.readouterr().err
 
 
 def test_filter_errors(m1_csv, tmp_path, capsys):
