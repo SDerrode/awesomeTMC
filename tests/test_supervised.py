@@ -100,6 +100,14 @@ class TestReadCSV:
         with pytest.raises(ValueError, match="y_"):
             _read_csv(p)
 
+    def test_input_columns_are_refused(self, tmp_path):
+        """A u_* column would be absorbed into the noise (Sigma_U 1.11 instead
+        of 0.10 on an input model): refuse it."""
+        p = tmp_path / "u.csv"
+        p.write_text("n,r,x_0,y_0,u_0\n0,0,1.0,2.0,0.5\n", encoding="utf-8")
+        with pytest.raises(ValueError, match="u_0"):
+            _read_csv(p)
+
     def test_empty_csv(self, tmp_path):
         p = tmp_path / "empty.csv"
         p.write_text("n,r,x_0,y_0\n", encoding="utf-8")
