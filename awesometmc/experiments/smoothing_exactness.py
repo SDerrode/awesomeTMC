@@ -25,9 +25,14 @@ S6  Off the union {C==0} u {A==MC}, the collapsed smoothed regime posterior
     quantities (E3 of cns_exactness): smoothing pays structural
     misspecification at first order.  S6b extends the measurement to the
     DUAL approach direction (C = eta at both regimes, full state memory:
-    toward the autonomy branch) and to the smoothed STATE MEAN (pair-RTS,
-    reweighting): the first order is direction-independent for smoothing,
-    whereas the filtered exponent depends on the approach direction.
+    toward the autonomy branch): the smoothed regime posterior degrades at
+    first order there too (slope ~1, against ~1.15 in S6), and so, with a
+    large constant, does the reweighting state mean (slope ~0.8), so the
+    first order is direction-independent for smoothing, whereas the filtered
+    exponent depends on the approach direction.  The pair-RTS state mean is
+    printed but is no witness of the order: at eta=0 this gauge is {C==0}
+    with memory, where pair-RTS is already biased (S7), so its error stays
+    at that floor (slope ~0).
 S7  The pair-RTS form and its gain degeneracy: the mode-matched RTS smoother
     run on the pair (GPB2 forward bank, backward mixing over the arrival
     regime with smoothed pair weights) has gains G^{jk} whose x-rows satisfy,
@@ -39,9 +44,13 @@ S7  The pair-RTS form and its gain degeneracy: the mode-matched RTS smoother
     where the pair-conditional one is required -- is therefore exact on the
     whole slaved branch but BIASED on {C==0} with state memory.
 S8  Off the union, the three formulations (pair-RTS, one-step correction,
-    reweighting) genuinely separate; their pairwise separations vanish with
-    the violation eta and are computable online (no ground truth): a
-    measurable diagnostic of the structural violation.
+    reweighting) genuinely separate.  Only the pair-RTS / one-step
+    separation vanishes with the violation eta (first order); it is
+    computable online (no ground truth): a measurable diagnostic of the
+    structural violation.  The reweighting form uses the wrong branch at the
+    base point eta=0 (the AB gauge, where it fails at O(1), cf. S2d/S4), so
+    its error and its separations from the other two stay O(1) at every
+    eta: the wrong-branch signature, not a vanishing separation.
 S9  The HBH-structure two-filter smoother (forward IMM + backward-time IMM
     on the inverted pair dynamics, pseudo-diffuse init, Fraser-Potter
     per-mode fusion), transcribed to the pair with exact observation.
@@ -1734,7 +1743,8 @@ def near_c0_model(eta):
 
 def exp_off_domain2(etas=(0.02, 0.08, 0.3)):
     """S6b: off-domain degradation on the dual gauge (toward autonomy):
-    smoothed regime posterior, pair-RTS state mean, reweighting state mean."""
+    smoothed regime posterior and reweighting state mean (first order);
+    pair-RTS state mean shown for reference, biased already at eta=0 (S7)."""
     print("S6b off-domain, dual gauge (C=eta at both regimes, memory A=(0.7,0.4)):")
     m_reg, m_rts, m_rw = [], [], []
     for eta in etas:
@@ -1817,8 +1827,10 @@ def exp_matrix_cross_annihilation():
 
 
 def exp_separation(etas=(0.02, 0.08, 0.3)):
-    """S8: off the union, the three formulations separate; the pairwise
-    separations vanish with eta and need no ground truth (diagnostic)."""
+    """S8: off the union, the three formulations separate.  Only the
+    RTS / one-step separation vanishes with eta (an online diagnostic, no
+    ground truth); the reweighting form is O(1) off at every eta (wrong
+    branch at the AB base point)."""
     print("S8  off the union (C=0.4, A=MC+eta): separation of formulations")
     sep_rc, sep_rw, sep_cw = [], [], []
     err_rts, err_cg, err_rw = [], [], []
