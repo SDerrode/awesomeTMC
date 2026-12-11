@@ -737,10 +737,8 @@ class PredYPanel(QWidget):
         y_prev = ys[:-1]  # (N-1, s) — y_n
         y_next = ys[1:]  # (N-1, s) — y_{n+1}
 
-        # ── Signal 1 — E[y_{n+1} | j,k, y_n] ───────────────────────────
-        mu_Y_j = self._mu_Y[j].ravel()  # (s,)
-        mu_Y_jk = self._mu_Y_jk[j][k].ravel()  # (s,)
-        cond1 = mu_Y_jk[None, :] + (y_prev - mu_Y_j[None, :]) @ self._M_t[j][k].T  # (N-1, s)
+        # ── Signal 1 — linear part of E[y_{n+1} | j,k, y_n] (constants dropped,
+        #    as for signal 2 below: b/y_n diverges when y_n → 0)
         sigs1 = np.sqrt(np.maximum(np.diag(self._Gamma[j][k]), 1e-12))  # (s,) constant
 
         # ── Signal 2 — partie linéaire de la densité de transition (Proposition, (f)/(h))
@@ -769,19 +767,19 @@ class PredYPanel(QWidget):
             # normaliser: y^i_n pour les deux signaux
             safe_yn = np.where(np.abs(y_prev[:, i]) > 1e-12, y_prev[:, i], 1e-12)  # (N-1,)
 
-            # ── Signal 1 — cond1^i / y^i_n ───────────────────────────────
-            mu1_i = cond1[:, i] / safe_yn  # (N-1,)
+            # ── Signal 1 — linear part (M_t y_n)^i / y^i_n, like signal 2 ──
+            mu1_i = (y_prev @ self._M_t[j][k].T)[:, i] / safe_yn  # (N-1,)
             sig1_i = float(sigs1[i])  # constant scalar
-            env1 = ax.fill_between(ns, mu1_i - 2 * sig1_i, mu1_i + 2 * sig1_i, color=c1, alpha=0.15)
+            band1 = 2 * sig1_i / np.abs(safe_yn)  # ±2σ of the ratio
+            env1 = ax.fill_between(ns, mu1_i - band1, mu1_i + band1, color=c1, alpha=0.15)
             (line1,) = ax.plot(ns, mu1_i, color=c1, linewidth=1.5)
 
             # ── Signal 2 — cond2^i / y^i_n ───────────────────────────────
             if has_sig2:
                 mu2_i = cond2[:, i] / safe_yn  # (N-1,)
                 sig2_i = float(sigs2[i])  # constant scalar
-                env2 = ax.fill_between(
-                    ns, mu2_i - 2 * sig2_i, mu2_i + 2 * sig2_i, color=c2, alpha=0.15
-                )
+                band2 = 2 * sig2_i / np.abs(safe_yn)  # ±2σ of the ratio
+                env2 = ax.fill_between(ns, mu2_i - band2, mu2_i + band2, color=c2, alpha=0.15)
                 (line2,) = ax.plot(ns, mu2_i, color=c2, linewidth=1.5)
 
             # ── observed y^i_{n+1} / y^i_{n+1} = 1 ──────────────────────

@@ -117,7 +117,9 @@ class _FilterWorker(QThread):
                 self.cond_moments["mu_Y"] = filt._mu_Y  # [K] ndarray (s,1)
                 self.cond_moments["S_YY"] = filt._S_YY  # [K] ndarray (s,s)
 
-            if hasattr(filt, "_mu_Y_jk"):
+            # The moments below ignore the input term G_k u_n: with an input they
+            # would misplace the predicted y, so the panels that use them stay off.
+            if hasattr(filt, "_mu_Y_jk") and self._u is None:
                 # ── ngh_kf: Signal 2 — exact Markov transition density ──────
                 # Per the Markovianité Proposition (formulas (f) and (h)):
                 #   μ₂(j,k) = b_Y(k) + (D_k + C_k Δ_j Σ_{V,j}^{-1}) y_n      (f)

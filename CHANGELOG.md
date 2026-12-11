@@ -27,6 +27,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   exported file now writes `G_list` and exact floats.
 - **GUI: the Randomize button broke the AB constraint** while its box stayed checked; A and B are now
   recomputed after a random draw.
+- **GUI: loading a model left the AB state inconsistent**: the box stayed checked with A, B editable,
+  and unchecking it put back A = 0.5·I, B = 0 instead of the model's values. The box now follows the
+  loaded A, B, as after a session restore.
+- **GUI: stale displays.** The regime-duration diagnostic used the P set at start-up instead of the P
+  of the data; after a session load the innovation histogram overlaid the previous model's mixture;
+  after a new Simulate or Load CSV the previous run's Predicted-Y tab and innovation badges stayed on.
+- **GUI: Predicted-Y panel.** Its transition moments omit the input term G u, so with an input the
+  panel (and the mixture overlays) now stay off; in the normalised tab the ±2σ band is divided by
+  |y_n| and both curves drop their constant terms, so they are comparable.
+- **GUI: the π\* readout showed "?" for about 39 % of valid P** (an all-negative eigenvector was clipped
+  to zero); it now uses the library's stationary law.
+- **`python -m awesometmc.gui.main -K 3 -q 2 -s 1` ignored -K/-q/-s** and loaded the K=2 preset.
 
 ## [4.0.0] — 2026-12-11
 

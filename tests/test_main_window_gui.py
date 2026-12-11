@@ -348,3 +348,64 @@ class TestAuditGuiFixes:
         A, B = compute_AB(C=F[1:, :1], D=F[1:, 1:], Dt=SW[:1, 1:], SV=SW[1:, 1:])
         np.testing.assert_allclose(F[:1, :1], A, atol=1e-12)
         np.testing.assert_allclose(F[:1, 1:], B, atol=1e-12)
+
+
+class TestAuditGuiFixes9to12:
+    def test_loaded_preset_syncs_AB_and_unchecking_keeps_it(self, qtbot):
+        from awesometmc.models.presets import PRESETS
+
+        model = PRESETS[0].load()
+        win = GSSMainWindow(K=2, q=1, s=1, P=_P)
+        qtbot.addWidget(win)
+        win._load_model(model)
+        tab = win._param_panel._state_tabs[0]
+        F_loaded = win._param_panel.get_F_list()[0]
+        assert tab._constraint_AB_check.isChecked()  # the preset satisfies AB
+        tab._constraint_AB_check.setChecked(False)  # used to restore 0.5·I, 0
+        np.testing.assert_array_equal(win._param_panel.get_F_list()[0], F_loaded)
+
+    def test_regime_diagnostics_use_the_P_of_the_data(self, qtbot, monkeypatch):
+        from awesometmc.gui import main_window
+
+        seen = {}
+
+        class _Dlg:
+            def __init__(self, **kw):
+                seen.update(kw)
+
+            def show(self):
+                pass
+
+        monkeypatch.setattr(main_window, "_RegimeDiagDialog", _Dlg)
+        win = GSSMainWindow(K=2, q=1, s=1, P=_P)
+        qtbot.addWidget(win)
+        P_new = np.array([[0.5, 0.5], [0.2, 0.8]])
+        win._p_widget.set_matrix(P_new)  # edited after start-up
+        win._state.store_data([0, 1, 2], [0, 1, 0], np.zeros((3, 1)), np.zeros((3, 1)), 0)
+        win._state.params = win._build_gss_params()
+        win._on_regime_diag()
+        np.testing.assert_array_equal(seen["P"], P_new)
+
+    def test_no_transition_moments_with_an_input(self, qtbot):
+        # they omit G u: with an input the Predicted-Y panel stays off
+        win = GSSMainWindow(K=2, q=1, s=1, P=_P)
+        qtbot.addWidget(win)
+        win._input_dim_spin.setValue(1)
+        params = win._build_gss_params()
+        N = 20
+        w = _FilterWorker(params, np.zeros((N, 1)), mode="ngh_kf", u=np.ones((N, 1)))
+        w.run()
+        assert "mu_Y_jk" not in w.cond_moments
+
+    def test_stationary_dist_never_lost(self):
+        # an all-negative eigenvector used to give None (about 39 % of random P)
+        from awesometmc.gui.diagnostics import _stationary_dist
+
+        rng = np.random.default_rng(0)
+        for _ in range(200):
+            K = int(rng.integers(2, 5))
+            P = rng.random((K, K))
+            P /= P.sum(axis=1, keepdims=True)
+            pi = _stationary_dist(P)
+            np.testing.assert_allclose(pi @ P, pi, atol=1e-10)
+            assert abs(pi.sum() - 1) < 1e-12

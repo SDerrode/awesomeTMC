@@ -149,12 +149,9 @@ def _sym_reg(M: np.ndarray, eps: float = 1e-10) -> np.ndarray:
 
 def _stationary_dist(P: np.ndarray) -> np.ndarray | None:
     """Stationary distribution of a row-stochastic matrix (left eigenvector)."""
+    from awesometmc.classes.GSSParams import GSSParams
+
     try:
-        vals, vecs = np.linalg.eig(P.T)
-        idx = int(np.argmin(np.abs(vals - 1.0)))
-        pi = np.real(vecs[:, idx])
-        pi = np.maximum(pi, 0.0)
-        s = pi.sum()
-        return pi / s if s > 1e-12 else None
+        return GSSParams._compute_stationary(np.asarray(P, dtype=float))
     except np.linalg.LinAlgError:
         return None
