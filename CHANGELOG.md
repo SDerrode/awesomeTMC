@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.1.0] — 2026-12-11
+
+Second audit pass. **Breaking for experiment scripts only:** the §6 pipeline of an earlier draft
+(`awesometmc.experiments.run_*`, `make_figures*`, `fill_placeholders`) and the orphaned `scripts/` are
+removed; import `_params_from_dict` from `awesometmc.experiments.models_paper`. The `[paper]` extra no
+longer installs `yfinance`, `requests` or `scikit-learn`. The filters are unchanged; the GUI gets a
+dozen fixes (GPB2 crash, exact cell values, AB state, stale displays, NaN handling).
+
 ### Removed
 - **The §6 pipeline of an earlier, deleted draft** (`run_simulations`, `run_supervised`, `run_em`,
   `run_real_data`, `make_figures`, `make_figures_real`, `fill_placeholders`, their test and the
