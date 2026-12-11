@@ -14,8 +14,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `awesometmc.experiments.models_paper` (and now passes `G_list` through); update imports from
   `run_simulations`. The wiki's reproduce page lists the scripts that remain.
 - **GUI dead code**: `ParamPanel.reapply_active_constraints` and `MatrixTableWidget._n`.
+- **Orphaned `scripts/`** of the same draft (E1–E3 on S&P 500 / VIX, Hamilton and Kalman baselines,
+  their figures, two one-off AB verifications) and `data/real/sp500_vix.csv`. `build_enso_csv.py` and
+  `sync_wiki.sh` stay. The `[paper]` extra drops `yfinance`, `requests` and `scikit-learn`, which only
+  those scripts used.
 
 ### Changed
+- **`ruff` pinned to 0.15.12 in the `dev` extra**, the version the CI lint job uses (a newer ruff also
+  formats Markdown code blocks and fails the check locally).
 - **GUI: the saved filter mode is kept** when the window opens on a preset (it was forced to CGOMSM2-KF).
 - **GUI: one CSV loader** — the Load button and the Recent-CSV menu run the same code.
 - **`smoothing_exactness`**: the S2d line under AB is labelled "= S4 on AB": there the reweighting

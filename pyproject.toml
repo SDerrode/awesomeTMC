@@ -56,7 +56,7 @@ dev = [
     "pytest-cov",
     "pytest-qt>=4.4",
     "mypy>=1.10",
-    "ruff>=0.6",
+    "ruff==0.15.12",  # same pin as the CI lint job (a newer ruff also formats Markdown)
 ]
 docs = [
     # The documentation site: MkDocs + Material + mkdocstrings, built with
@@ -68,11 +68,8 @@ docs = [
 ]
 paper = [
     "matplotlib>=3.8",
-    "yfinance>=0.2",
-    "requests>=2.31",
     "statsmodels>=0.14",
-    "scikit-learn>=1.3",
-    "pyarrow>=22",
+    "pyarrow>=22",  # parquet files of the vehicle dataset
 ]
 
 [tool.setuptools.packages.find]
