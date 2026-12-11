@@ -72,14 +72,15 @@ import sys
 import numpy as np
 from scipy.cluster.vq import kmeans2
 from scipy.linalg import solve_triangular
-from scipy.special import logsumexp
 
+from awesometmc.filter.gss_smoother import _forward_backward
 from awesometmc.learning.supervised import (
     _class_name_from_stem,
     _fit_regime,
     _generate_model_code,
     _nearest_spd,
     _read_csv,
+    _spd_noise_blocks,
 )
 
 __all__ = ["fit_semi_supervised"]
@@ -152,66 +153,6 @@ def _compute_log_emissions(
     return log_emis
 
 
-def _forward(
-    log_emis: np.ndarray,  # (N-1, K)
-    log_init: np.ndarray,  # (K,)   log p(Z_0 | R_0)
-    log_P: np.ndarray,  # (K, K)
-    log_pi0: np.ndarray,  # (K,)
-) -> tuple[np.ndarray, float]:
-    """
-    Forward recursion in log-domain.
-
-    Returns
-    -------
-    log_alpha : (N, K)
-    log_lik   : float = log p(Z_{0:N})
-    """
-    N = log_emis.shape[0] + 1
-    K = log_pi0.shape[0]
-    log_alpha = np.empty((N, K))
-    log_alpha[0] = log_pi0 + log_init
-    for n in range(1, N):
-        log_alpha[n] = log_emis[n - 1] + logsumexp(log_alpha[n - 1][:, None] + log_P, axis=0)
-    log_lik = float(logsumexp(log_alpha[N - 1]))
-    return log_alpha, log_lik
-
-
-def _backward(
-    log_emis: np.ndarray,  # (N-1, K)
-    log_P: np.ndarray,  # (K, K)
-) -> np.ndarray:
-    """Backward recursion. Returns log_beta (N, K)."""
-    N = log_emis.shape[0] + 1
-    K = log_P.shape[0]
-    log_beta = np.zeros((N, K))
-    for n in range(N - 2, -1, -1):
-        log_beta[n] = logsumexp(log_P + (log_emis[n] + log_beta[n + 1])[None, :], axis=1)
-    return log_beta
-
-
-def _compute_xi(
-    log_alpha: np.ndarray,  # (N, K)
-    log_beta: np.ndarray,  # (N, K)
-    log_emis: np.ndarray,  # (N-1, K)
-    log_P: np.ndarray,  # (K, K)
-    log_lik: float,
-) -> np.ndarray:
-    """
-    Compute ``log_xi[m, j, k] = log p(R_m=j, R_{m+1}=k | Z_{0:N})`` for
-    m = 0, …, N-2.
-
-    Returns array of shape (N-1, K, K).
-    """
-    # (N-1, K, K) sum
-    return (
-        log_alpha[:-1, :, None]
-        + log_P[None, :, :]
-        + log_emis[:, None, :]
-        + log_beta[1:, None, :]
-        - log_lik
-    )
-
-
 # ---------------------------------------------------------------------------
 # Constraint projection (delta_zero + AB) — shared by GEM and post-hoc paths
 # ---------------------------------------------------------------------------
@@ -243,8 +184,7 @@ def _apply_constraints(
     """
     if delta_zero:
         Dt = np.zeros((q, s))
-    SU = _nearest_spd(SU)
-    SV = _nearest_spd(SV)
+    SU, Dt, SV = _spd_noise_blocks(SU, Dt, SV, delta_zero)
 
     if constraint == "ab":
         from awesometmc.utils.ab_constraint import compute_AB
@@ -263,6 +203,13 @@ def _apply_constraints(
 # ---------------------------------------------------------------------------
 # Weighted M-step for one regime
 # ---------------------------------------------------------------------------
+
+
+def _collapsed(SigW: np.ndarray, Z: np.ndarray, rel: float = 1e-6) -> bool:
+    """True when a regime noise covariance is (nearly) singular on the scale of
+    the data: the regime was fitted on too few points and its likelihood blows up."""
+    scale = float(np.linalg.eigvalsh(np.atleast_2d(np.cov(Z, rowvar=False))).max())
+    return float(np.linalg.eigvalsh(0.5 * (SigW + SigW.T)).min()) < rel * scale
 
 
 def _weighted_fit(
@@ -446,6 +393,9 @@ def _initialize_params_from_R(
             b = np.zeros((dim_z, 1))
             SigW = Z_global_cov + 0.1 * np.eye(dim_z)
 
+        if _collapsed(SigW, Z):  # a tiny cluster fitted (almost) exactly
+            F, b = np.eye(dim_z), np.zeros((dim_z, 1))
+            SigW = Z_global_cov + 0.1 * np.eye(dim_z)
         F_list.append(F)
         b_list.append(b)
         SigW_list.append(_nearest_spd(SigW))
@@ -520,10 +470,9 @@ def _em_run(
 
         # E-step
         log_emis = _compute_log_emissions(Z, F_list, b_list, SigW_list)  # (N-1, K)
-        log_alpha, log_lik = _forward(log_emis, log_init, log_P, log_pi0)
-        log_beta = _backward(log_emis, log_P)
-        log_gamma = log_alpha + log_beta - log_lik
-        log_xi = _compute_xi(log_alpha, log_beta, log_emis, log_P, log_lik)
+        gamma, xi, log_lik = _forward_backward(
+            log_pi0 + log_init, log_P[None, :, :] + log_emis[:, None, :]
+        )  # gamma (N, K), xi (N-1, K, K)
 
         log_lik_history.append(log_lik)
         if verbose:
@@ -537,8 +486,6 @@ def _em_run(
                 break
 
         # M-step
-        gamma = np.exp(log_gamma)  # (N, K)
-        xi = np.exp(log_xi)  # (N-1, K, K)
 
         # P: row-normalised transition counts
         denom = gamma[:-1].sum(axis=0)  # (K,)
@@ -568,20 +515,26 @@ def _em_run(
             A, B, C, D, SU, Dt, SV, b_k = _weighted_fit(
                 Z_curr, Z_next, w_k, q, s, ms_constraint, ms_delta_zero
             )
+            if _collapsed(np.block([[SU, Dt], [Dt.T, SV]]), Z):
+                # too few points behind this regime: its near-singular Sigma_W would
+                # inflate log L; keep its parameters (a generalized-EM step)
+                continue
             F_list[k] = np.block([[A, B], [C, D]])
             SigW_list[k] = np.block([[SU, Dt], [Dt.T, SV]])
             b_list[k] = b_k
 
-        # μ_z0(k), Σ_z0(k) — weighted by γ_n(k)
-        for k in range(K):
-            w = gamma[:, k]
-            denom_k = w.sum()
-            if denom_k > _LOG_FLOOR:
-                mu = (w[:, None] * Z).sum(axis=0) / denom_k
-                centered = Z - mu
-                cov = (centered.T @ (w[:, None] * centered)) / denom_k
-                mu_z0_list[k] = mu.reshape(dim_z, 1)
-                Sigma_z0_list[k] = _nearest_spd(cov)
+    # μ_z0(k), Σ_z0(k): regime moments of Z weighted by the final γ_n(k). Set once,
+    # after the loop: they enter the likelihood only through the Z_0 term, so
+    # refitting them inside the loop is not an M-step and could lower log L.
+    for k in range(K):
+        w = gamma[:, k]
+        denom_k = w.sum()
+        if denom_k > _LOG_FLOOR:
+            mu = (w[:, None] * Z).sum(axis=0) / denom_k
+            centered = Z - mu
+            cov = (centered.T @ (w[:, None] * centered)) / denom_k
+            mu_z0_list[k] = mu.reshape(dim_z, 1)
+            Sigma_z0_list[k] = _nearest_spd(cov)
 
     # ----- Decompose final F / Σ_W into A,B,C,D / Σ_U,Δ,Σ_V -----
     # When constraint_each_iter is False and (constraint or delta_zero) is

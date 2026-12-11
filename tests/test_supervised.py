@@ -384,6 +384,12 @@ class TestFmtArr:
         result = eval(code, {"np": np})
         np.testing.assert_allclose(result, arr, atol=1e-12)
 
+    def test_round_trip_is_exact(self):
+        """A written model must reload bit for bit (10 digits put a fitted AB
+        model off the AB constraint by 5e-10)."""
+        arr = np.random.default_rng(0).normal(size=(3, 3)) / 7.0
+        np.testing.assert_array_equal(eval(_fmt_arr(arr), {"np": np}), arr)
+
 
 class TestFmtList:
     def test_single_array(self):
@@ -548,3 +554,19 @@ class TestCLI:
         )
         text = out.read_text(encoding="utf-8")
         assert "MyCustomModel" in text
+
+
+@pytest.mark.parametrize("scale", [1e-5, 1e4])
+def test_fit_does_not_depend_on_the_units(simulated_csv, scale):
+    """An absolute 1e-8 eigenvalue floor overestimated small-unit noise ~1000x,
+    and an absolute symmetry tolerance rejected large-unit fits."""
+    rs, xs, ys, K, q, s = _read_csv(simulated_csv)
+    ref = fit_supervised(rs, xs, ys, K, q, s)
+    got = fit_supervised(rs, xs * scale, ys * scale, K, q, s)
+    for k in range(K):
+        np.testing.assert_allclose(
+            got["Sigma_V_list"][k] / scale**2, ref["Sigma_V_list"][k], rtol=1e-6
+        )
+        np.testing.assert_allclose(
+            got["Sigma_U_list"][k] / scale**2, ref["Sigma_U_list"][k], rtol=1e-6
+        )

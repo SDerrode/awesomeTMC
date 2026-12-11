@@ -331,6 +331,8 @@ def _parse_filters(text: str, params) -> list[str]:
         names = (["exact"] if ab_holds(params) else []) + ["gpb2", "imm"]
     else:
         names = [t.strip() for t in text.split(",") if t.strip()]
+        if not names:
+            raise CLIError("no filter given")
     for nm in names:
         if nm not in FILTERS:
             raise CLIError(f"unknown filter {nm!r}; choose among {', '.join(FILTERS)}, all, auto")
@@ -405,6 +407,16 @@ def _run(parser: argparse.ArgumentParser, body, argv: Sequence[str] | None) -> i
         parser.print_usage(sys.stderr)
         print(f"{parser.prog}: error: {exc}", file=sys.stderr)
         return 2
+    except Exception as exc:  # noqa: BLE001 -- exit 1 is a verdict (awesometmc-check: AB violated)
+        print(f"{parser.prog}: error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
+
+
+def _positive_int(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be >= 1, got {value}")
+    return value
 
 
 def _input_signal(spec: str | None, params, N: int, seed: int | None) -> np.ndarray | None:
@@ -583,7 +595,7 @@ def main_filter(argv: Sequence[str] | None = None) -> int:
         default=None,
         help="input columns, required for a model with p > 0 (default u_0..u_{p-1})",
     )
-    parser.add_argument("--particles", type=int, default=200, help="RBPF particles")
+    parser.add_argument("--particles", type=_positive_int, default=200, help="RBPF particles")
     parser.add_argument("--seed", type=int, default=0, help="RBPF random seed")
     parser.add_argument(
         "--output",
@@ -690,7 +702,7 @@ def main_compare(argv: Sequence[str] | None = None) -> int:
         + "; 'all' for every applicable filter; 'auto' for exact (if AB holds), gpb2, imm",
     )
     parser.add_argument("--no-oracle", action="store_true", help="do not run the oracle")
-    parser.add_argument("--particles", type=int, default=200, help="RBPF particles")
+    parser.add_argument("--particles", type=_positive_int, default=200, help="RBPF particles")
     parser.add_argument("--input", default=None, help=_INPUT_HELP)
     parser.add_argument("--output", "-o", default=None, help="optional CSV of the per-seed results")
 

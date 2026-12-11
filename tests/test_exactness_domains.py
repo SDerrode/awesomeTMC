@@ -181,3 +181,27 @@ def test_jmls_in_cross_annihilation_family_is_not_constant_gain_exact():
         worst_gpb2 = max(worst_gpb2, _rel(gpb2_filter(p, ys)[0], ex_exact))
     assert worst_cg > 1e-4, f"constant-gain filter unexpectedly exact: {worst_cg:.2e}"
     assert worst_gpb2 < 1e-12, f"GPB2 should be exact: {worst_gpb2:.2e}"
+
+
+def test_constant_gain_agrees_with_ab_holds():
+    """awesometmc-check printed ab_constraint: True and constant_gain: False for
+    the same model: the two flags used different tolerances (1e-6 vs 1e-10)."""
+    from awesometmc.cli import ab_holds, load_params
+    from awesometmc.utils.ab_constraint import apply_AB_constraint
+    from awesometmc.utils.exactness import exactness_domains
+
+    p = apply_AB_constraint(load_params("model_gss_K2_q1_s1")[0])
+    fm = p.f_matrix
+    A = [fm.A(k) * (1 + 5e-9) for k in range(p.K)]  # residual ~5e-9: AB at 1e-6
+    from awesometmc.classes.FMatrix import FMatrix
+    from awesometmc.classes.GSSParams import GSSParams
+
+    q = GSSParams(
+        K=p.K, q=p.q, s=p.s, P=p.P, pi0=p.pi0, noise_cov=p.noise_cov,
+        f_matrix=FMatrix(K=p.K, q=p.q, s=p.s, A_list=A, B_list=[fm.B(k) for k in range(p.K)],
+                         C_list=[fm.C(k) for k in range(p.K)], D_list=[fm.D(k) for k in range(p.K)]),
+        mu_z0_list=[p.mu_z0(k) for k in range(p.K)], Sigma_z0_list=[p.Sigma_z0(k) for k in range(p.K)],
+        b_list=[p.b(k) for k in range(p.K)],
+    )  # fmt: skip
+    assert ab_holds(q)
+    assert exactness_domains(q)["constant_gain"]

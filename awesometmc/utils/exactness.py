@@ -37,7 +37,7 @@ from __future__ import annotations
 import numpy as np
 
 from awesometmc.classes.GSSParams import GSSParams
-from awesometmc.utils.ab_constraint import ab_residual_max
+from awesometmc.utils.ab_constraint import NGH_MSM_RESID_TOL, ab_residual_max
 
 __all__ = [
     "residual_memory",
@@ -129,7 +129,8 @@ def exactness_domains(params: GSSParams, *, tol: float = 1e-10) -> dict[str, boo
     return {
         "imm": imm_domain_residual(params) <= tol,
         "gpb2": gpb2_domain_residual(params) <= tol,
-        "constant_gain": ab_residual_max(params)[0] <= tol,
+        # same tolerance as ab_holds, so a model is never "AB" and "not constant-gain"
+        "constant_gain": ab_residual_max(params)[0] <= max(tol, NGH_MSM_RESID_TOL),
         "assumption_g": assumption_g(params)["g"],
     }
 

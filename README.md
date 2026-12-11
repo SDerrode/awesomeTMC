@@ -218,7 +218,7 @@ python -m awesometmc.simulate --model model_gss_K2_q1_s1 -N 500 --no-save --log-
 # Enforce AB constraint: A, B from (C, D, Δ, Σ_V) before simulating
 python -m awesometmc.simulate --model model_gss_K2_q1_s1 -N 1000 --seed 42 --constraint
 
-# Custom output directory
+# Custom output file (directory and name)
 python -m awesometmc.simulate --model model_gss_K2_q1_s1 -N 2000 --seed 0 --output my_run.csv
 ```
 

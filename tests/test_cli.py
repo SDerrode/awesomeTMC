@@ -240,6 +240,30 @@ def test_filter_errors(m1_csv, tmp_path, capsys):
     assert "missing" in capsys.readouterr().err
 
 
+def test_bad_input_is_a_clean_error_not_a_verdict(m1_csv, tmp_path, capsys):
+    """Exit status 1 means "AB violated" for awesometmc-check: a crash on bad
+    input must exit 2 with a message, never 1 with a traceback."""
+    empty = tmp_path / "empty.csv"
+    empty.write_text("")
+    text = tmp_path / "text.csv"
+    pd.DataFrame({"y_0": ["0.1", "abc"]}).to_csv(text, index=False)
+    for argv in (
+        ["-m", "M1", str(empty)],
+        ["-m", "M1", str(text)],
+        ["-m", "M1", str(m1_csv), "-f", ",,"],
+    ):
+        assert cli.main_filter(argv) == 2
+        assert "error" in capsys.readouterr().err
+    with pytest.raises(SystemExit) as exc:
+        cli.main_filter(["-m", "M1", str(m1_csv), "--particles", "0"])
+    assert exc.value.code == 2
+    capsys.readouterr()
+    model = tmp_path / "boom.py"
+    model.write_text("raise ZeroDivisionError('boom')\n")
+    assert cli.main_check(["-m", str(model)]) == 2
+    assert "ZeroDivisionError" in capsys.readouterr().err
+
+
 # ---------------------------------------------------------------------------
 # awesometmc-compare
 # ---------------------------------------------------------------------------
@@ -315,3 +339,18 @@ def test_gui_without_pyqt(monkeypatch, capsys):
     monkeypatch.setattr(builtins, "__import__", fake_import)
     assert cli.main_gui([]) == 2
     assert "[gui]" in capsys.readouterr().err
+
+
+def test_legacy_simulate_honours_the_output_name(tmp_path, monkeypatch):
+    """python -m awesometmc.simulate --output dir/name.csv used to write an
+    auto-named file in dir/ and ignore name.csv."""
+    import sys
+
+    from awesometmc import simulate
+
+    monkeypatch.chdir(tmp_path)  # the module writes its log under ./logs
+    out = tmp_path / "out" / "my_run.csv"
+    argv = ["simulate", "--model", "model_gss_K2_q1_s1", "-N", "50", "--seed", "0"]
+    monkeypatch.setattr(sys, "argv", [*argv, "--output", str(out), "-v", "0"])
+    simulate.main()
+    assert [p.name for p in (tmp_path / "out").iterdir()] == ["my_run.csv"]

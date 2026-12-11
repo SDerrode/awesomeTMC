@@ -270,6 +270,10 @@ def run_all(
                             filter_mode=mode,
                             lb_lags=lb_lags,
                         )
+                    except ImportError:
+                        # a missing optional dependency (statsmodels, [paper] extra) fails
+                        # every trial: stop, do not overwrite the results with NaN rows
+                        raise
                     except Exception as exc:
                         logger.error(
                             "Trial failed: model=%s N=%d mode=%s seed=%d — %s",

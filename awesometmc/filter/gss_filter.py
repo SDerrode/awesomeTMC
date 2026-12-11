@@ -187,10 +187,15 @@ class FilterResult:
     pi: np.ndarray  # (K,)
     innovation: np.ndarray  # (s, 1)
     log_lik: float = 0.0
+    var_x: np.ndarray | None = None  # (q, q) centred, mixed directly when the filter sets it
 
     @property
     def Var_x(self) -> np.ndarray:
-        """Posterior variance Var[X_n | y_{1:n}] = E[XX^T] − E[X]E[X]^T."""
+        """Posterior variance Var[X_n | y_{1:n}]. The filters mix the centred
+        per-regime covariances (E[XX^T] - E[X]E[X]^T cancels catastrophically when
+        |E[X]| is large); the subtraction is only a fallback."""
+        if self.var_x is not None:
+            return self.var_x
         return self.E_xx - self.E_x @ self.E_x.T
 
 
@@ -715,7 +720,7 @@ class GSSFilter:
                 pi1 /= s_pi
 
         # Marginal filtered estimates
-        E_x, E_xx = _mix(pi1, E_x_r, Var_x_r, K)
+        E_x, E_xx, V = _mix(pi1, E_x_r, Var_x_r, K)
 
         # Innovation: ν_1 = y_1 − Σ_r π_∞(r) µ_Y(r)
         y_pred = sum(self._pi_inf[r] * self._mu_Y[r] for r in range(K))
@@ -723,7 +728,7 @@ class GSSFilter:
 
         self._pi = pi1
         return FilterResult(
-            n=self._n, E_x=E_x, E_xx=E_xx, pi=pi1, innovation=innov, log_lik=log_lik
+            n=self._n, E_x=E_x, E_xx=E_xx, pi=pi1, innovation=innov, log_lik=log_lik, var_x=V
         )
 
     # ------------------------------------------------------------------
@@ -823,14 +828,14 @@ class GSSFilter:
             Var_x_r.append(self._P_post[k])  # constant!
 
         # ---- Step (IV): combination ---------------------------------------
-        E_x, E_xx = _mix(pi_np1, E_x_r, Var_x_r, K)
+        E_x, E_xx, V = _mix(pi_np1, E_x_r, Var_x_r, K)
         innov = y_new - y_pred_acc
 
         # ---- Update dynamic state -----------------------------------------
         self._pi = pi_np1
 
         return FilterResult(
-            n=self._n, E_x=E_x, E_xx=E_xx, pi=pi_np1, innovation=innov, log_lik=log_lik
+            n=self._n, E_x=E_x, E_xx=E_xx, pi=pi_np1, innovation=innov, log_lik=log_lik, var_x=V
         )
 
     # ==================================================================
@@ -899,9 +904,9 @@ class GSSFilter:
         q, K = self._p.q, self._p.K
         E_x_r = [self._z[k][:q] for k in range(K)]
         Var_x_r = [self._Pc[k][:q, :q] for k in range(K)]
-        E_x, E_xx = _mix(self._pi, E_x_r, Var_x_r, K)
+        E_x, E_xx, V = _mix(self._pi, E_x_r, Var_x_r, K)
         return FilterResult(
-            n=self._n, E_x=E_x, E_xx=E_xx, pi=self._pi, innovation=innov, log_lik=log_lik
+            n=self._n, E_x=E_x, E_xx=E_xx, pi=self._pi, innovation=innov, log_lik=log_lik, var_x=V
         )
 
     def _init_step_gpb2(self, y1: np.ndarray) -> FilterResult:
@@ -1035,8 +1040,16 @@ class GSSFilter:
         m, V, pi = self._m_x, self._V_x, self._pi
         E_x = (pi @ m).reshape(-1, 1)
         E_xx = np.einsum("k,kab->ab", pi, V + m[:, :, None] * m[:, None, :])
+        d = m - E_x.T
+        var_x = _sym(np.einsum("k,kab->ab", pi, V + d[:, :, None] * d[:, None, :]))
         return FilterResult(
-            n=self._n, E_x=E_x, E_xx=_sym(E_xx), pi=pi, innovation=innov, log_lik=log_lik
+            n=self._n,
+            E_x=E_x,
+            E_xx=_sym(E_xx),
+            pi=pi,
+            innovation=innov,
+            log_lik=log_lik,
+            var_x=var_x,
         )
 
     def regime_summaries(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -1272,7 +1285,9 @@ class GSSFilter:
 
     @property
     def stationary_distribution(self) -> np.ndarray:
-        """Pre-computed stationary distribution π_∞ of the regime chain."""
+        """Stationary distribution π_∞ of the regime chain."""
+        if not hasattr(self, "_pi_inf"):  # only ngh_kf pre-computes it
+            self._pi_inf = self._p.stationary_distribution()
         return self._pi_inf
 
     def __repr__(self) -> str:
@@ -1402,4 +1417,5 @@ def _mix(
     """
     E_x = sum(pi[r] * E_x_r[r] for r in range(K))
     E_xx = sum(pi[r] * (Var_x_r[r] + E_x_r[r] @ E_x_r[r].T) for r in range(K))
-    return E_x, _sym(E_xx)
+    V = sum(pi[r] * (Var_x_r[r] + (E_x_r[r] - E_x) @ (E_x_r[r] - E_x).T) for r in range(K))
+    return E_x, _sym(E_xx), _sym(V)

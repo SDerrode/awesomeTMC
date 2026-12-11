@@ -37,6 +37,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   crafted `.awesomeTMC` file could run code when opened. The filter mode is now saved as a plain
   string and sessions are loaded with `allow_pickle=False`; sessions saved by earlier versions still
   load, without their filter mode.
+- **Semi-supervised EM is monotone again.** The initial law was refitted inside the loop, after the
+  E-step that scored it, so log L could decrease. It is now set once, after the loop.
+- **Fitted noise covariances.** Σ_U and Σ_V were floored separately, so Σ_W could be indefinite and
+  the fitted model refused to load (N = 40, K = 4). A regime fitted on a few points got a
+  near-singular Σ_W that inflated log L, so the best of the `n_inits` runs was a collapsed one. The
+  floor was an absolute 1e-8 (data in small units: noise overestimated about 1000×). Now the whole Σ_W
+  is floored, relative to its scale; a collapsed regime keeps its parameters. The symmetry check of
+  `matrix_checks` is relative too.
+- **`run_simulations` hides no missing dependency.** A missing `statsmodels` made every run fail and
+  write an empty CSV; it now raises.
+- **`stationary_distribution()`** works in every filter mode, not only `ngh_kf`.
+- **`Var_x` with a large state offset.** GPB2 and CGO computed it as E[XXᵀ] − E[X]E[X]ᵀ, which loses
+  all digits at |x| = 1e8 (negative variances). The variance of the mixture is now computed centred.
+- **Clean CLI errors.** A bad CSV, a value that is not a number, an empty filter list or
+  `--particles 0` now give a one-line error and exit status 2, not a traceback; `awesometmc-check`
+  returns 2 when the model fails to load, instead of a verdict.
+- **`awesometmc-check` agrees with itself.** `constant_gain` used the tolerance 1e-10 and
+  `ab_constraint` 1e-6, and model files kept 10 digits: a fitted AB model reloaded with residual 5e-10
+  was reported "AB" and "not constant-gain". Both now use 1e-6, and model files write exact floats.
+- **Metrics on broken input.** Jarque–Bera and Ljung–Box reported p = 1.0 when nothing could be tested,
+  and NEES scored an impossible error as 0. They now return NaN or inf.
+- **Study E6** plotted GPB2 under the label "pairwise IMM", and started each perturbed model from the
+  unperturbed stationary law. It now runs the IMM, from each model's own stationary law.
+- **`python -m awesometmc.simulate --output dir/name.csv`** now writes `name.csv`; it used only the
+  directory.
+- **CI.** The PyPI publish action is pinned to a commit, and workflows default to read-only.
 
 ## [3.6.0] — 2026-12-04
 

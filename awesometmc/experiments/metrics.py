@@ -160,11 +160,14 @@ def compute_nees(
             Pe = np.linalg.solve(P, e)
             nees_vals[n] = float(e @ Pe)
         except np.linalg.LinAlgError:
-            # Singular posterior covariance — use pseudo-inverse
+            # Singular posterior covariance: an error outside its range is
+            # infinitely inconsistent (the pseudo-inverse would score it 0)
             Pe, *_ = np.linalg.lstsq(P, e, rcond=None)
-            nees_vals[n] = float(e @ Pe)
+            in_range = np.allclose(P @ Pe, e, atol=1e-12 * max(1.0, float(np.abs(e).max())))
+            nees_vals[n] = float(e @ Pe) if in_range else float("inf")
 
-    return float(np.nanmean(nees_vals)) / q
+    # mean, not nanmean: a NaN step must not be dropped silently
+    return float(np.mean(nees_vals)) / q
 
 
 # ---------------------------------------------------------------------------
@@ -208,7 +211,7 @@ def compute_ljung_box(innovations: np.ndarray, lags: int = 20) -> float:
     if effective_lags < 1:
         return float("nan")
 
-    min_pval = 1.0
+    pvals = []  # NaN when no component could be tested (not the best-case 1.0)
     for i in range(s):
         col = innovations[:, i]
         # Drop NaN values
@@ -222,9 +225,9 @@ def compute_ljung_box(innovations: np.ndarray, lags: int = 20) -> float:
         except Exception:
             pval = float("nan")
         if np.isfinite(pval):
-            min_pval = min(min_pval, pval)
+            pvals.append(pval)
 
-    return min_pval
+    return min(pvals) if pvals else float("nan")
 
 
 # ---------------------------------------------------------------------------
@@ -254,7 +257,7 @@ def compute_jarque_bera(innovations: np.ndarray) -> float:
         innovations = innovations[:, None]
     N, s = innovations.shape
 
-    min_pval = 1.0
+    pvals = []  # NaN when no component could be tested (not the best-case 1.0)
     for i in range(s):
         col = innovations[:, i]
         col = col[np.isfinite(col)]
@@ -266,9 +269,9 @@ def compute_jarque_bera(innovations: np.ndarray) -> float:
         except Exception:
             pval = float("nan")
         if np.isfinite(pval):
-            min_pval = min(min_pval, pval)
+            pvals.append(pval)
 
-    return min_pval
+    return min(pvals) if pvals else float("nan")
 
 
 # ---------------------------------------------------------------------------

@@ -7,8 +7,8 @@ Unit tests for awesometmc.learning.semi_supervised.
 Coverage
 --------
 - _log_mvn_batch: matches scipy reference, vectorisation correct
-- _forward / _backward: shapes, log_lik agrees with brute-force enumeration
-- _compute_xi: marginals consistent with γ
+- forward-backward (shared with gss_smoother): log_lik agrees with brute-force
+  enumeration, ξ marginals consistent with γ
 - _initialize_kmeans: returns valid hard assignment, all regimes present
 - _weighted_fit: reduces to OLS when w is uniform; constraints applied
 - _em_run: log_lik history non-decreasing without AB constraint;
@@ -32,12 +32,10 @@ from awesometmc.classes.GSSParams import GSSParams
 from awesometmc.classes.GSSSimulator import GSSSimulator
 from awesometmc.experiments.models_paper import get_params
 from awesometmc.experiments.run_simulations import _params_from_dict
+from awesometmc.filter.gss_smoother import _forward_backward
 from awesometmc.learning.semi_supervised import (
-    _backward,
     _compute_log_emissions,
-    _compute_xi,
     _em_run,
-    _forward,
     _initialize_kmeans,
     _initialize_params_from_R,
     _log_mvn_batch,
@@ -127,25 +125,24 @@ class TestForwardBackward:
         )
         return Z, F, b, SigW, P, pi0, log_emis, log_init
 
-    def test_forward_shapes(self, small_hmm):
-        Z, F, b, SigW, P, pi0, log_emis, log_init = small_hmm
-        log_alpha, log_lik = _forward(log_emis, log_init, np.log(P), np.log(pi0))
-        assert log_alpha.shape == (Z.shape[0], len(F))
-        assert np.isfinite(log_lik)
+    @staticmethod
+    def _fb(log_emis, log_init, P, pi0):
+        lP = np.log(P)
+        return _forward_backward(np.log(pi0) + log_init, lP[None] + log_emis[:, None, :])
 
-    def test_backward_shapes(self, small_hmm):
-        Z, F, b, SigW, P, _, log_emis, _ = small_hmm
-        log_beta = _backward(log_emis, np.log(P))
-        assert log_beta.shape == (Z.shape[0], len(F))
-        # Last row must be zero
-        np.testing.assert_array_equal(log_beta[-1], 0.0)
+    def test_shapes(self, small_hmm):
+        Z, F, b, SigW, P, pi0, log_emis, log_init = small_hmm
+        gamma, xi, log_lik = self._fb(log_emis, log_init, P, pi0)
+        assert gamma.shape == (Z.shape[0], len(F))
+        assert xi.shape == (Z.shape[0] - 1, len(F), len(F))
+        assert np.isfinite(log_lik)
 
     def test_log_lik_brute_force(self, small_hmm):
         """Marginal log-likelihood = log Σ over all R sequences."""
         Z, F, b, SigW, P, pi0, log_emis, log_init = small_hmm
         N, K = Z.shape[0], len(F)
 
-        log_alpha, log_lik = _forward(log_emis, log_init, np.log(P), np.log(pi0))
+        _, _, log_lik = self._fb(log_emis, log_init, P, pi0)
 
         # Brute force enumeration over K^N sequences
         from itertools import product
@@ -162,13 +159,7 @@ class TestForwardBackward:
     def test_gamma_xi_consistency(self, small_hmm):
         """Σ_k ξ_n(j,k) should equal γ_n(j)  (marginalisation)."""
         Z, F, b, SigW, P, pi0, log_emis, log_init = small_hmm
-        log_alpha, log_lik = _forward(log_emis, log_init, np.log(P), np.log(pi0))
-        log_beta = _backward(log_emis, np.log(P))
-        log_gamma = log_alpha + log_beta - log_lik
-        log_xi = _compute_xi(log_alpha, log_beta, log_emis, np.log(P), log_lik)
-
-        gamma = np.exp(log_gamma)
-        xi = np.exp(log_xi)
+        gamma, xi, _ = self._fb(log_emis, log_init, P, pi0)
 
         # Σ_k ξ_n(j, k) = γ_n(j)  for n = 0, …, N-2
         np.testing.assert_allclose(xi.sum(axis=2), gamma[:-1], atol=1e-10)
@@ -291,6 +282,20 @@ class TestWeightedFit:
 
 
 class TestEMRun:
+    @pytest.mark.parametrize("seed", [1, 2, 3])
+    def test_log_lik_monotone_on_short_series(self, true_params, tmp_path, seed):
+        """Short series (N = 200): refitting mu_z0 / Sigma_z0 inside the loop
+        lowered log L (by 0.041 at iteration 35 for seed 3)."""
+        from awesometmc.learning.supervised import _read_csv as rc
+
+        csv = GSSSimulator(true_params, N=200, seed=seed).run(output_dir=tmp_path, model_name="m")
+        _, xs, ys, _, _, _ = rc(csv)
+        _, info = _em_run(
+            np.hstack([xs, ys]), K=2, q=1, s=1, init_seed=0, constraint=None,
+            delta_zero=False, max_iter=60, tol=1e-10, verbose=False,
+        )  # fmt: skip
+        assert np.diff(info["log_lik_history"]).min() >= -1e-9
+
     def test_log_lik_monotone_no_constraint(self, simulated):
         """Without AB constraint, log L should be non-decreasing."""
         xs, ys, _, _ = simulated
@@ -773,3 +778,19 @@ class TestEMJointNoiseCovariancePSD:
             assert _joint_min_eig(params, k) > -1e-8, (
                 f"regime {k}: joint Σ_W min eig = {_joint_min_eig(params, k):.2e}"
             )
+
+
+def test_short_series_with_many_regimes_gives_a_usable_model(true_params):
+    """N = 40, K = 4: a regime fitted on a handful of points used to get a
+    near-singular (even indefinite) Sigma_W that inflated log L and made the
+    result unloadable. The fit must now be a valid, non-degenerate model."""
+    rows = list(GSSSimulator(true_params, N=40, seed=0))
+    xs = np.array([np.ravel(r[2]) for r in rows])
+    ys = np.array([np.ravel(r[3]) for r in rows])
+    d, info = fit_semi_supervised(xs, ys, 4, seed=0, n_inits=3, max_iter=60)
+    _params_from_dict(d)  # raises if a Sigma_W is not SPD
+    scale = np.linalg.eigvalsh(np.cov(np.hstack([xs, ys]), rowvar=False)).max()
+    for k in range(4):
+        S = np.block([[d["Sigma_U_list"][k], d["Delta_list"][k]],
+                      [d["Delta_list"][k].T, d["Sigma_V_list"][k]]])  # fmt: skip
+        assert np.linalg.eigvalsh(S).min() >= 1e-6 * scale

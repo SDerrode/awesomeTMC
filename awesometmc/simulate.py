@@ -342,12 +342,15 @@ def main() -> None:
     else:
         # Handle custom output filename
         out_dir = data_simulated_dir
+        out_path = None
         if args.output is not None:
             out_path = pathlib.Path(args.output)
             if out_path.parent != pathlib.Path("."):
                 out_dir = out_path.parent
         try:
             filepath = sim.run(output_dir=out_dir, model_name=args.model)
+            if out_path is not None:  # run() names the file itself
+                filepath = filepath.replace(out_dir / out_path.name)
             log.info("CSV saved: %s", filepath)
             if args.verbose > 0:
                 print(f"Saved: {filepath}")
