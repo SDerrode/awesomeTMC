@@ -240,6 +240,30 @@ def test_filter_errors(m1_csv, tmp_path, capsys):
     assert "missing" in capsys.readouterr().err
 
 
+def test_bad_input_is_a_clean_error_not_a_verdict(m1_csv, tmp_path, capsys):
+    """Exit status 1 means "AB violated" for awesometmc-check: a crash on bad
+    input must exit 2 with a message, never 1 with a traceback."""
+    empty = tmp_path / "empty.csv"
+    empty.write_text("")
+    text = tmp_path / "text.csv"
+    pd.DataFrame({"y_0": ["0.1", "abc"]}).to_csv(text, index=False)
+    for argv in (
+        ["-m", "M1", str(empty)],
+        ["-m", "M1", str(text)],
+        ["-m", "M1", str(m1_csv), "-f", ",,"],
+    ):
+        assert cli.main_filter(argv) == 2
+        assert "error" in capsys.readouterr().err
+    with pytest.raises(SystemExit) as exc:
+        cli.main_filter(["-m", "M1", str(m1_csv), "--particles", "0"])
+    assert exc.value.code == 2
+    capsys.readouterr()
+    model = tmp_path / "boom.py"
+    model.write_text("raise ZeroDivisionError('boom')\n")
+    assert cli.main_check(["-m", str(model)]) == 2
+    assert "ZeroDivisionError" in capsys.readouterr().err
+
+
 # ---------------------------------------------------------------------------
 # awesometmc-compare
 # ---------------------------------------------------------------------------
