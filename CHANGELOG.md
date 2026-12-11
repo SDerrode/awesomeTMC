@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.0] — 2026-12-11
+
+Code audit release. **Breaking:** `python -m awesometmc.simulate` and `python -m awesometmc.filter.main`
+are removed (use `awesometmc-simulate` and `awesometmc-filter`). Filtering results change only where the
+previous ones were wrong: `ngh_kf` on explosive regimes, forbidden transitions, a lost input, and the
+variance of GPB2/CGO with a large state offset. GPB2, IMM and the RBPF are faster.
+
 ### Removed
 - **`python -m awesometmc.simulate` and `python -m awesometmc.filter.main`.** They duplicated
   `awesometmc-simulate` and `awesometmc-filter` (about 700 lines) and had already drifted from them.
