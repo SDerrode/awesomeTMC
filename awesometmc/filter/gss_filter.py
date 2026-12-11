@@ -878,6 +878,11 @@ class GSSFilter:
             Gk = [np.asarray(p.G(k), dtype=float) for k in rng]
             self._F, self._b, self._SW, G = [F] * K, [b] * K, [SW] * K, [Gk] * K
         self._G = G if p.p > 0 else None
+        # the same arrays stacked over the K² pairs (j, k), for the vectorised step
+        self._Fa = np.array(self._F, dtype=float)  # (K, K, dim, dim)
+        self._ba = np.array(self._b, dtype=float)  # (K, K, dim, 1)
+        self._SWa = np.array(self._SW, dtype=float)
+        self._Ga = np.array(G, dtype=float) if p.p > 0 else None  # (K, K, dim, p)
         self._mu_z0 = [np.asarray(p.mu_z0(k), dtype=float).reshape(dim, 1) for k in rng]
         self._Sigma_z0 = [np.asarray(p.Sigma_z0(k), dtype=float) for k in rng]
         self._H_obs = np.hstack([np.zeros((s, q)), np.eye(s)])
@@ -888,15 +893,17 @@ class GSSFilter:
 
     def _kalman_y_update(self, z_pred, P_pred):
         """One exact-observation Kalman update against the pending y (self._y_now)."""
-        H = self._H_obs
-        nu = self._y_now - H @ z_pred
-        S = _sym(H @ P_pred @ H.T)
-        log_lik = float(
-            multivariate_normal.logpdf(nu.ravel(), mean=None, cov=S, allow_singular=True)
-        )
-        Kg = P_pred @ H.T @ np.linalg.inv(S)
+        # H = [0 I] selects the Y block: H P Hᵀ = P[q:, q:], P Hᵀ = P[:, q:].
+        # One Cholesky per pair (scipy's logpdf did an eigen-decomposition plus
+        # input checks, and the gain a second inversion): about 4x faster.
+        q = P_pred.shape[0] - self._y_now.shape[0]
+        nu = self._y_now - z_pred[q:]
+        prec, log_norm = _precompute_gaussian_logpdf(_sym(P_pred[q:, q:]))
+        a = prec @ nu
+        log_lik = log_norm - 0.5 * float(np.sum(a * a))
+        Kg = P_pred[:, q:] @ (prec.T @ prec)  # P Hᵀ S⁻¹ (pseudo-inverse if S is singular)
         z_post = z_pred + Kg @ nu
-        P_post = (np.eye(P_pred.shape[0]) - Kg @ H) @ P_pred
+        P_post = P_pred - Kg @ P_pred[q:, :]
         return z_post, _sym(P_post), log_lik
 
     def _gpb2_result(self, log_lik: float, innov: np.ndarray) -> FilterResult:
@@ -934,36 +941,48 @@ class GSSFilter:
         u_prev = self._u_prev
         has_u = self._G is not None and u_prev is not None
 
-        z_pair, P_pair = {}, {}
-        log_w = np.full((K, K), -np.inf)
-        y_pred = np.zeros_like(y_new)
-        for j in range(K):
-            for k in range(K):
-                F_jk = self._F[j][k]
-                z_pred = F_jk @ self._z[j] + self._b[j][k]
-                if has_u:
-                    z_pred = z_pred + self._G[j][k] @ u_prev
-                P_pred = _sym(F_jk @ self._Pc[j] @ F_jk.T + self._SW[j][k])
-                zk, Pk, lk = self._kalman_y_update(z_pred, P_pred)
-                z_pair[(j, k)], P_pair[(j, k)] = zk, Pk
-                w_jk = self._pi[j] * p.P[j, k]
-                log_w[j, k] = _log0(self._pi[j]) + _log0(p.P[j, k]) + lk
-                y_pred = y_pred + w_jk * (self._H_obs @ z_pred)
+        # all K² pairs (j, k) at once: prediction through F_jk, then the exact y update
+        q = p.q
+        F, Z, Pc = self._Fa, np.asarray(self._z), np.asarray(self._Pc)
+        z_pred = np.einsum("jkab,jbc->jkac", F, Z) + self._ba
+        if has_u:
+            z_pred = z_pred + self._Ga @ u_prev
+        P_pred = F @ Pc[:, None] @ F.swapaxes(-1, -2) + self._SWa
+        P_pred = 0.5 * (P_pred + P_pred.swapaxes(-1, -2))
+        S = P_pred[..., q:, q:]
+        nu = y_new - z_pred[..., q:, :]
+        try:
+            L = np.linalg.cholesky(S)
+            a = np.linalg.solve(L, nu)
+            log_det = 2.0 * np.log(np.diagonal(L, axis1=-2, axis2=-1)).sum(-1)
+            lk = -0.5 * (S.shape[-1] * _LOG_2PI + log_det + (a * a).sum((-2, -1)))
+            Kg = np.linalg.solve(S, P_pred[..., q:, :]).swapaxes(-1, -2)  # P Hᵀ S⁻¹
+            z_post = z_pred + Kg @ nu
+            P_post = P_pred - Kg @ P_pred[..., q:, :]
+            P_post = 0.5 * (P_post + P_post.swapaxes(-1, -2))
+        except np.linalg.LinAlgError:  # a singular S: pair by pair, pseudo-inverse
+            z_post, P_post, lk = np.empty_like(z_pred), np.empty_like(P_pred), np.empty((K, K))
+            for j in range(K):
+                for k in range(K):
+                    z_post[j, k], P_post[j, k], lk[j, k] = self._kalman_y_update(
+                        z_pred[j, k], P_pred[j, k]
+                    )
+
+        log_w = _log0(self._pi)[:, None] + _log0(p.P) + lk
+        y_pred = np.einsum("jk,jkab->ab", self._pi[:, None] * p.P, z_pred[..., q:, :])
 
         log_lik = float(logsumexp(log_w.ravel()))
         w = np.exp(log_w - log_w.max())
         w /= w.sum()
         self._pi = w.sum(axis=0)  # collapsed current-mode probabilities
 
-        for k in range(K):
-            sk = w[:, k].sum()
-            w_jk = w[:, k] / sk if sk > 1e-300 else np.full(K, 1.0 / K)
-            zk = sum(w_jk[j] * z_pair[(j, k)] for j in range(K))
-            Pk = sum(
-                w_jk[j] * (P_pair[(j, k)] + (z_pair[(j, k)] - zk) @ (z_pair[(j, k)] - zk).T)
-                for j in range(K)
-            )
-            self._z[k], self._Pc[k] = zk, _sym(Pk)
+        sk = w.sum(axis=0)
+        wn = np.where(sk > 1e-300, w / np.where(sk > 1e-300, sk, 1.0), 1.0 / K)
+        z_bar = np.einsum("jk,jkab->kab", wn, z_post)
+        d = z_post - z_bar[None]
+        P_bar = np.einsum("jk,jkab->kab", wn, P_post + d @ d.swapaxes(-1, -2))
+        self._z = list(z_bar)
+        self._Pc = list(0.5 * (P_bar + P_bar.swapaxes(-1, -2)))
 
         return self._gpb2_result(log_lik, y_new - y_pred)
 
