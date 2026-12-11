@@ -787,3 +787,19 @@ class TestEMJointNoiseCovariancePSD:
             assert _joint_min_eig(params, k) > -1e-8, (
                 f"regime {k}: joint Σ_W min eig = {_joint_min_eig(params, k):.2e}"
             )
+
+
+def test_short_series_with_many_regimes_gives_a_usable_model(true_params):
+    """N = 40, K = 4: a regime fitted on a handful of points used to get a
+    near-singular (even indefinite) Sigma_W that inflated log L and made the
+    result unloadable. The fit must now be a valid, non-degenerate model."""
+    rows = list(GSSSimulator(true_params, N=40, seed=0))
+    xs = np.array([np.ravel(r[2]) for r in rows])
+    ys = np.array([np.ravel(r[3]) for r in rows])
+    d, info = fit_semi_supervised(xs, ys, 4, seed=0, n_inits=3, max_iter=60)
+    _params_from_dict(d)  # raises if a Sigma_W is not SPD
+    scale = np.linalg.eigvalsh(np.cov(np.hstack([xs, ys]), rowvar=False)).max()
+    for k in range(4):
+        S = np.block([[d["Sigma_U_list"][k], d["Delta_list"][k]],
+                      [d["Delta_list"][k].T, d["Sigma_V_list"][k]]])  # fmt: skip
+        assert np.linalg.eigvalsh(S).min() >= 1e-6 * scale

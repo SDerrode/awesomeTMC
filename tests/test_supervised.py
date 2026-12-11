@@ -548,3 +548,19 @@ class TestCLI:
         )
         text = out.read_text(encoding="utf-8")
         assert "MyCustomModel" in text
+
+
+@pytest.mark.parametrize("scale", [1e-5, 1e4])
+def test_fit_does_not_depend_on_the_units(simulated_csv, scale):
+    """An absolute 1e-8 eigenvalue floor overestimated small-unit noise ~1000x,
+    and an absolute symmetry tolerance rejected large-unit fits."""
+    rs, xs, ys, K, q, s = _read_csv(simulated_csv)
+    ref = fit_supervised(rs, xs, ys, K, q, s)
+    got = fit_supervised(rs, xs * scale, ys * scale, K, q, s)
+    for k in range(K):
+        np.testing.assert_allclose(
+            got["Sigma_V_list"][k] / scale**2, ref["Sigma_V_list"][k], rtol=1e-6
+        )
+        np.testing.assert_allclose(
+            got["Sigma_U_list"][k] / scale**2, ref["Sigma_U_list"][k], rtol=1e-6
+        )

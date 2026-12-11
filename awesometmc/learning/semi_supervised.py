@@ -80,6 +80,7 @@ from awesometmc.learning.supervised import (
     _generate_model_code,
     _nearest_spd,
     _read_csv,
+    _spd_noise_blocks,
 )
 
 __all__ = ["fit_semi_supervised"]
@@ -243,8 +244,7 @@ def _apply_constraints(
     """
     if delta_zero:
         Dt = np.zeros((q, s))
-    SU = _nearest_spd(SU)
-    SV = _nearest_spd(SV)
+    SU, Dt, SV = _spd_noise_blocks(SU, Dt, SV, delta_zero)
 
     if constraint == "ab":
         from awesometmc.utils.ab_constraint import compute_AB
@@ -263,6 +263,13 @@ def _apply_constraints(
 # ---------------------------------------------------------------------------
 # Weighted M-step for one regime
 # ---------------------------------------------------------------------------
+
+
+def _collapsed(SigW: np.ndarray, Z: np.ndarray, rel: float = 1e-6) -> bool:
+    """True when a regime noise covariance is (nearly) singular on the scale of
+    the data: the regime was fitted on too few points and its likelihood blows up."""
+    scale = float(np.linalg.eigvalsh(np.atleast_2d(np.cov(Z, rowvar=False))).max())
+    return float(np.linalg.eigvalsh(0.5 * (SigW + SigW.T)).min()) < rel * scale
 
 
 def _weighted_fit(
@@ -446,6 +453,9 @@ def _initialize_params_from_R(
             b = np.zeros((dim_z, 1))
             SigW = Z_global_cov + 0.1 * np.eye(dim_z)
 
+        if _collapsed(SigW, Z):  # a tiny cluster fitted (almost) exactly
+            F, b = np.eye(dim_z), np.zeros((dim_z, 1))
+            SigW = Z_global_cov + 0.1 * np.eye(dim_z)
         F_list.append(F)
         b_list.append(b)
         SigW_list.append(_nearest_spd(SigW))
@@ -568,6 +578,10 @@ def _em_run(
             A, B, C, D, SU, Dt, SV, b_k = _weighted_fit(
                 Z_curr, Z_next, w_k, q, s, ms_constraint, ms_delta_zero
             )
+            if _collapsed(np.block([[SU, Dt], [Dt.T, SV]]), Z):
+                # too few points behind this regime: its near-singular Sigma_W would
+                # inflate log L; keep its parameters (a generalized-EM step)
+                continue
             F_list[k] = np.block([[A, B], [C, D]])
             SigW_list[k] = np.block([[SU, Dt], [Dt.T, SV]])
             b_list[k] = b_k

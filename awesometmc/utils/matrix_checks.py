@@ -33,7 +33,7 @@ __all__ = [
 # Tolerances
 # ---------------------------------------------------------------------------
 
-_EPS_SYM = 1e-10  # max |M - M^T| to consider M symmetric
+_EPS_SYM = 1e-10  # max |M - M^T| / max(1, max|M|) to consider M symmetric
 _EPS_STOCH = 1e-10  # max |row_sum - 1| to consider P row-stochastic
 
 
@@ -189,7 +189,7 @@ class CovarianceMatrix:
 
         # 3. Symmetric
         sym_err = float(np.max(np.abs(M - M.T)))
-        sym_ok = sym_err < _EPS_SYM
+        sym_ok = sym_err < _EPS_SYM * max(1.0, float(np.max(np.abs(M))))
         report.checks.append(
             CheckResult(
                 "Symmetric",
