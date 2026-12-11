@@ -996,7 +996,8 @@ class GSSMainWindow(QMainWindow):
         self._sync_menu_actions()
 
         # ── Predicted-Y tab ──────────────────────────────────────────
-        if self._filter_worker is not None and hasattr(self._filter_worker, "cond_moments"):
+        # gpb2 / cgo leave cond_moments empty: this panel is ngh_kf only
+        if self._filter_worker is not None and "mu_Y_jk" in self._filter_worker.cond_moments:
             cm = self._filter_worker.cond_moments
             _, _, _, ys, _ = self._state.data
             self._pred_y_panel.set_data(
@@ -2435,6 +2436,7 @@ class GSSMainWindow(QMainWindow):
         mu_z0_list = self._param_panel.get_mu_z0_list()
         b_list = self._param_panel.get_b_list()
         P = self._p_widget.get_matrix()
+        G_list = self._param_panel.get_G_r_list()  # None when autonomous
 
         # Decompose blocks
         A_list = [f[:q, :q] for f in F_list]
@@ -2456,7 +2458,7 @@ class GSSMainWindow(QMainWindow):
             align = " " * len(prefix)  # align continuation rows
             rows = []
             for r in range(arr.shape[0]):
-                vals = ", ".join(f"{v:.8g}" for v in arr[r])
+                vals = ", ".join(repr(float(v)) for v in arr[r])  # exact round trip
                 rows.append(f"[{vals}]")
             inner = (",\n" + align).join(rows)
             return f"{prefix}{inner}])"
@@ -2522,6 +2524,11 @@ class GSSMainWindow(QMainWindow):
             "    # Sigma_z0 = Sigma_W  →  (R, Y) chain homogeneous from the first transition (Prop. 3)",
             f"    Sigma_z0_list: list[np.ndarray] = {_fmt_list(Sigma_W_list)}",
             f"    b_list: list[np.ndarray] = {_fmt_list(b_list)}",
+            *(
+                []
+                if G_list is None
+                else ["", f"    G_list: list[np.ndarray] = {_fmt_list(G_list)}"]
+            ),
             "",
             "    # ------------------------------------------------------------------",
             "",
@@ -2537,6 +2544,7 @@ class GSSMainWindow(QMainWindow):
             '            "mu_z0_list": self.mu_z0_list,',
             '            "Sigma_z0_list": self.Sigma_z0_list,',
             '            "b_list": self.b_list,',
+            *([] if G_list is None else ['            "G_list": self.G_list,']),
             "        }",
             "",
         ]

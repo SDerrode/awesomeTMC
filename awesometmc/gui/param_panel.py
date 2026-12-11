@@ -626,7 +626,7 @@ class _StateTab(QWidget):
 
         self._f_widget.set_matrix(F_rand)
         self._sigma_widget.set_matrix(Sw)
-        self._update_stability_badges()
+        self._on_value_changed()  # set_matrix is silent: re-apply AB, refresh badges
         self.constraint_toggled.emit()  # reset plots in main window
 
     def _on_child_validity(self, _: bool) -> None:
