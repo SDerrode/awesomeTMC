@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`uniformity.pdf` (TSP exactness paper), panel (a)**: the off-diagonal cells said "GPB2 biased up
   to 5.6e-3", a maximum over 6 draws from an earlier run that matches neither panel (b) (median over
   25 draws, peak 2.2e-3) nor the paper's table; they now say "GPB2 biased". Panel (b) is unchanged.
+- **`smoothing_exactness` S6b and S8 docstrings** claimed what the runs contradict: S8's separations
+  do not all vanish with eta (only pair-RTS / one-step does; the reweighting form is O(1) off at every
+  eta, wrong branch at the AB base point), and S6b's pair-RTS mean is no first-order witness (biased
+  already at eta=0, slope ~0). The docstrings now say so; the computations are unchanged.
 
 ### Fixed
 - **GUI: filtering in GPB2 mode crashed the application** (`KeyError: 'mu_Y_jk'`): the Predicted-Y
