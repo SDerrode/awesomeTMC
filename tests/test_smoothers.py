@@ -29,10 +29,9 @@ from awesometmc.experiments.cns_exactness import (
     cgo_memory_model,
     three_regime_mixed_model,
 )
-from awesometmc.experiments.models_paper import get_params
+from awesometmc.experiments.models_paper import _params_from_dict, get_params
 from awesometmc.experiments.reference_filters import gpb2_filter
 from awesometmc.experiments.reference_smoothers import exact_mixture_smoother
-from awesometmc.experiments.run_simulations import _params_from_dict
 from awesometmc.filter.gss_smoother import (
     _slaving,
     constant_gain_smoother,

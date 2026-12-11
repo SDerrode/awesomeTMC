@@ -22,7 +22,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-OUT = Path("manuscrits/rapports/rapport_experimental/figures/real_structure.pdf")
+ROOT = Path(__file__).resolve().parents[2]  # repository root, whatever the cwd
+OUT = ROOT / "manuscrits/rapports/rapport_experimental/figures/real_structure.pdf"
 
 
 def main() -> None:
@@ -36,7 +37,7 @@ def main() -> None:
     fig, (a1, a2) = plt.subplots(1, 2, figsize=(11, 3.8))
 
     # (a) ENSO: slaving + regime-dependent read-out
-    e = pd.read_csv("data/real/enso_sst.csv")
+    e = pd.read_csv(ROOT / "data/real/enso_sst.csv")
     Ys, Xs, R = z(e["nino34"].to_numpy()), z(e["nino12"].to_numpy()), e["regime"].to_numpy(int)
     cols = {0: "#1f77b4", 1: "#7f7f7f", 2: "#d62728"}
     labs = {0: "La Nina", 1: "Neutral", 2: "El Nino"}
@@ -53,7 +54,7 @@ def main() -> None:
     a1.grid(alpha=0.3)
 
     # (b) stock-bond: sign-flipping read-out (rolling correlation)
-    d = pd.read_csv("data/real/stock_bond.csv")
+    d = pd.read_csv(ROOT / "data/real/stock_bond.csv")
     d["Date"] = pd.to_datetime(d["Date"])
     xb, ys = z(d["bond_ret"].to_numpy()), z(d["stock_ret"].to_numpy())
     roll = pd.Series(xb).rolling(60).corr(pd.Series(ys))

@@ -29,6 +29,9 @@ from __future__ import annotations
 
 import numpy as np
 
+from awesometmc.classes.FMatrix import FMatrix
+from awesometmc.classes.GSSParams import GSSParams
+from awesometmc.classes.NoiseCovariance import GSSNoiseCovariance
 from awesometmc.utils.ab_constraint import compute_AB, compute_ab_block_residuals
 
 __all__ = [
@@ -264,3 +267,24 @@ def get_params(model_name: str) -> dict:
     if model_name not in _BUILDERS:
         raise ValueError(f"Unknown model {model_name!r}. Choose from {list(_BUILDERS)}.")
     return _BUILDERS[model_name]()
+
+
+def _params_from_dict(d: dict) -> GSSParams:
+    """Build a :class:`GSSParams` from a parameter dict (``get_params_Mx()``, a
+    model's ``get_params()``), without a full ``BaseGSSModel`` object."""
+    K, q, s = d["K"], d["q"], d["s"]
+    return GSSParams(
+        K=K,
+        q=q,
+        s=s,
+        P=d["P"],
+        f_matrix=FMatrix(K, q, s, d["A_list"], d["B_list"], d["C_list"], d["D_list"]),
+        noise_cov=GSSNoiseCovariance(
+            K, q, s, d["Sigma_U_list"], d["Delta_list"], d["Sigma_V_list"]
+        ),
+        pi0=d.get("pi0", None),
+        mu_z0_list=d["mu_z0_list"],
+        Sigma_z0_list=d["Sigma_z0_list"],
+        b_list=d.get("b_list", None),
+        G_list=d.get("G_list", None),
+    )

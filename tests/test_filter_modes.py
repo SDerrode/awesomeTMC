@@ -20,9 +20,8 @@ from awesometmc.classes.FMatrix import FMatrix
 from awesometmc.classes.GSSParams import GSSParams
 from awesometmc.classes.GSSSimulator import GSSSimulator
 from awesometmc.classes.NoiseCovariance import GSSNoiseCovariance
-from awesometmc.experiments.models_paper import get_params
+from awesometmc.experiments.models_paper import _params_from_dict, get_params
 from awesometmc.experiments.reference_filters import with_stationary_init
-from awesometmc.experiments.run_simulations import _params_from_dict
 from awesometmc.filter.gss_filter import GSSFilter
 from awesometmc.utils.ab_constraint import ab_residual_max, apply_AB_constraint
 

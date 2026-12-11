@@ -599,27 +599,17 @@ class GSSMainWindow(QMainWindow):
         self._build_status_bar()
 
         # If a model was passed, load its F and Σ_W, and select it in the combobox
-        _preset_loaded = False
         if model is not None:
             self._load_model(model)
             cls_name = type(model).__name__
             for idx, entry in enumerate(self._presets, start=1):
                 if entry.class_name == cls_name:
                     self._preset_combo.setCurrentIndex(idx)
-                    _preset_loaded = True
                     break
 
         self._refresh_simulate_button()
         self._load_settings()
         self._refresh_session_summary()
-
-        # When a preset is loaded at startup: ensure ngh_kf is the active
-        # filter mode.  The AB constraint stays unchecked by default so
-        # the user can opt in explicitly.
-        if _preset_loaded:
-            idx_ab = self._mode_combo.findData("ngh_kf")
-            if idx_ab >= 0:
-                self._mode_combo.setCurrentIndex(idx_ab)
 
     # ------------------------------------------------------------------
     # Slots
@@ -712,6 +702,12 @@ class GSSMainWindow(QMainWindow):
         self._right_tabs.setCurrentIndex(0)
         self.statusBar().showMessage("Reset — ready.", 4000)
 
+    @staticmethod
+    def _release(worker) -> None:
+        """Free a finished worker (parented to the window, it would keep its data)."""
+        if worker is not None and not worker.isRunning():
+            worker.deleteLater()
+
     def _cancel_active_workers(self) -> None:
         """Disconnect signals and request interruption on every running worker.
 
@@ -783,6 +779,7 @@ class GSSMainWindow(QMainWindow):
         self._wait_dlg = _WaitDialog(f"Simulating  N = {N}…", on_cancel=self._on_reset, parent=self)
         self._wait_dlg.show()
 
+        self._release(self._worker)
         self._worker = _SimWorker(params, N, seed, u=u, parent=self)
         self._worker.finished.connect(self._on_sim_finished)
         self._worker.error.connect(self._on_sim_error)
@@ -946,6 +943,7 @@ class GSSMainWindow(QMainWindow):
         self._wait_dlg = _WaitDialog("Filtering…", on_cancel=self._on_reset, parent=self)
         self._wait_dlg.show()
 
+        self._release(self._filter_worker)
         self._filter_worker = _FilterWorker(
             self._state.params,
             ys,
@@ -1129,7 +1127,9 @@ class GSSMainWindow(QMainWindow):
 
         for i in range(self._s):
             _, p_lb, h_lb = _ljung_box(innovations[:, i])
-            if p_lb > thresh_lb_ok:
+            if np.isnan(p_lb):  # non-finite innovations (diverged filter)
+                style, icon, verdict = _PILL_ERR, "✗", "invalid (NaN)"
+            elif p_lb > thresh_lb_ok:
                 style, icon, verdict = _PILL_OK, "✓", "white"
             elif p_lb > thresh_lb_warn:
                 style, icon, verdict = _PILL_WARN, "~", "border"
@@ -1142,7 +1142,9 @@ class GSSMainWindow(QMainWindow):
                 f"p = {p_lb:.4g}   (OK if p > {thresh_lb_ok:.4g}).\n{bonf_note}"
             )
             S, K, JB, p_jb = _shape_diagnostics(innov_std[:, i])
-            if abs(S) < 0.25 and abs(K) < 0.50:
+            if np.isnan(S):  # non-finite innovations (diverged filter)
+                style, icon = _PILL_ERR, "✗ invalid (NaN)"
+            elif abs(S) < 0.25 and abs(K) < 0.50:
                 style, icon = _PILL_OK, "✓"
             elif abs(S) < 0.50 and abs(K) < 1.00:
                 style, icon = _PILL_WARN, "~"
@@ -1297,81 +1299,7 @@ class GSSMainWindow(QMainWindow):
         )
         if not path:
             return
-
-        try:
-            with open(path, newline="", encoding="utf-8") as fh:
-                reader = csv.DictReader(fh)
-                rows = list(reader)
-
-            if not rows:
-                QMessageBox.warning(self, "Load error", "File is empty.")
-                return
-
-            headers = list(rows[0].keys())
-
-            # --- Validate required columns ---
-            required = ["n", "r"] + [f"y_{i}" for i in range(self._s)]
-            missing = [c for c in required if c not in headers]
-            if missing:
-                QMessageBox.warning(
-                    self,
-                    "Load error",
-                    f"Missing column(s): {missing}\n"
-                    f"Expected at least: n, r, y_0 … y_{self._s - 1}\n"
-                    f"Found: {headers}",
-                )
-                return
-
-            # --- Parse ---
-            ns = [int(float(row["n"])) for row in rows]
-            rs = [int(float(row["r"])) for row in rows]
-            ys = np.array([[float(row[f"y_{i}"]) for i in range(self._s)] for row in rows])
-
-            x_cols = [f"x_{i}" for i in range(self._q)]
-            has_x = all(c in headers for c in x_cols)
-            xs = (
-                np.array([[float(row[f"x_{i}"]) for i in range(self._q)] for row in rows])
-                if has_x
-                else None
-            )
-            us = self._csv_input(rows, headers)
-
-        except Exception as exc:  # noqa: BLE001
-            QMessageBox.critical(self, "Load error", str(exc))
-            return
-
-        # --- Update state ---
-        live_params = self._build_gss_params()  # uses current GUI params
-        self._state.load_external(
-            ns,
-            rs,
-            xs,
-            ys,
-            params=live_params,
-            signature=self._params_signature(),
-            u=us,
-        )
-        self._refresh_filter_button_drift_indicator()
-
-        self._plot_panel.clear_filter_overlay()
-        self._plot_panel.update_plots(ns, rs, xs, ys, self._K, u=us)
-
-        self._btn_filter.setEnabled(self._state.can_filter())
-        self._btn_save.setEnabled(False)  # nothing new generated
-        self._btn_export_plots.setEnabled(True)
-        self._btn_regime_diag.setEnabled(True)  # B7/B8
-        self._sync_menu_actions()
-        self._mse_frame.setVisible(False)
-        self._innov_frame.setVisible(False)  # results of the previous run
-        self._btn_innov_hist.setEnabled(False)
-        self._right_tabs.setTabEnabled(1, False)
-
-        info = f"Loaded {len(ns)} steps from '{pathlib.Path(path).name}'"
-        if not has_x:
-            info += "  (no ground-truth X)"
-        self._set_status(info)
-        self.statusBar().showMessage(info, 6000)
-        self._push_recent_csv(path)  # D9
+        self._load_csv_from(path)
 
     # ------------------------------------------------------------------
     # D5 / B10 — Save / Load complete session
@@ -1524,8 +1452,7 @@ class GSSMainWindow(QMainWindow):
             # Align each regime's AB checkbox with the loaded data: lock the
             # regimes whose A, B already satisfy the closed form, leave the
             # others editable. This preserves a loaded general (non-AB) model
-            # instead of silently re-projecting it onto the AB manifold (which
-            # the now-default-on constraint + reapply_active_constraints would do).
+            # instead of silently re-projecting it onto the AB manifold.
             self._param_panel.sync_constraints_to_data()
 
             self._P = P
@@ -1835,14 +1762,11 @@ class GSSMainWindow(QMainWindow):
         return np.array([[float(row[c]) for c in ucols] for row in rows])
 
     def _load_csv_from(self, path: str) -> None:
-        """Load a CSV directly (called from Recent CSV menu)."""
-        # Temporarily patch QFileDialog to return the known path
-        # instead of showing the dialog.  We call _on_load_data's internals.
+        """Load a CSV file and display it without running a simulation
+        (Load button, File menu and Recent CSV menu)."""
         try:
             with open(path, newline="", encoding="utf-8") as fh:
-                import csv as _csv_mod
-
-                reader = _csv_mod.DictReader(fh)
+                reader = csv.DictReader(fh)
                 rows = list(reader)
         except Exception as exc:  # noqa: BLE001
             QMessageBox.critical(self, "Load error", str(exc))

@@ -26,8 +26,7 @@ import pytest
 from scipy.special import logsumexp
 
 from awesometmc.classes import GSSParams, GSSSimulator, PairGSSParams
-from awesometmc.experiments.models_paper import get_params
-from awesometmc.experiments.run_simulations import _params_from_dict
+from awesometmc.experiments.models_paper import _params_from_dict, get_params
 from awesometmc.filter import GSSFilter
 from awesometmc.models.model_gss_K2_q1_s1_consigne import ModelGssK2Q1S1Consigne
 from awesometmc.utils.exceptions import CovarianceError, ParamError

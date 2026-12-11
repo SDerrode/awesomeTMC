@@ -7,7 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+- **The §6 pipeline of an earlier, deleted draft** (`run_simulations`, `run_supervised`, `run_em`,
+  `run_real_data`, `make_figures`, `make_figures_real`, `fill_placeholders`, their test and the
+  `results/enso/` tables): no current paper uses it. `_params_from_dict` moves to
+  `awesometmc.experiments.models_paper` (and now passes `G_list` through); update imports from
+  `run_simulations`. The wiki's reproduce page lists the scripts that remain.
+- **GUI dead code**: `ParamPanel.reapply_active_constraints` and `MatrixTableWidget._n`.
+
 ### Changed
+- **GUI: the saved filter mode is kept** when the window opens on a preset (it was forced to CGOMSM2-KF).
+- **GUI: one CSV loader** — the Load button and the Recent-CSV menu run the same code.
+- **`smoothing_exactness`**: the S2d line under AB is labelled "= S4 on AB": there the reweighting
+  formula is the naive read-out, not a separate check.
+- **`make_real_structure_fig`, `make_vehicle_consigne_fig`** find their data and output from the
+  repository root, whatever the working directory. The vehicle docstring now says the steering is taken
+  at step n.
 - **`uniformity.pdf` (TSP exactness paper), panel (a)**: the off-diagonal cells said "GPB2 biased up
   to 5.6e-3", a maximum over 6 draws from an earlier run that matches neither panel (b) (median over
   25 draws, peak 2.2e-3) nor the paper's table; they now say "GPB2 biased". Panel (b) is unchanged.
@@ -39,6 +54,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **GUI: the π\* readout showed "?" for about 39 % of valid P** (an all-negative eigenvector was clipped
   to zero); it now uses the library's stationary law.
 - **`python -m awesometmc.gui.main -K 3 -q 2 -s 1` ignored -K/-q/-s** and loaded the K=2 preset.
+- **GUI: NaN or inf typed in a cell was accepted** as a valid value; it is now flagged red.
+- **GUI: NaN innovations (diverged filter) were labelled "autocor."**; the badges now say "invalid (NaN)".
+- **GUI: every Simulate / Filter kept its finished worker** (and its data) alive until the window closed;
+  the previous worker is now freed when the next run starts.
 
 ## [4.0.0] — 2026-12-11
 
