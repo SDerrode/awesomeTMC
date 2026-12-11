@@ -604,6 +604,7 @@ def apply_AB_constraint(
         mu_z0_list=[params.mu_z0(k) for k in range(K)],
         Sigma_z0_list=[params.Sigma_z0(k) for k in range(K)],
         b_list=[params.b(k) for k in range(K)],
+        G_list=[params.G(k) for k in range(K)] if params.p else None,
     )
     # A, B are AB-correct by construction, so only the *structural* CNS can
     # fail. Prefer the stronger NGHMSMParams type; if a structural condition is

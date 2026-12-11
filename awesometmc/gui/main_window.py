@@ -1402,7 +1402,7 @@ class GSSMainWindow(QMainWindow):
             "_K": np.array(self._K),
             "_q": np.array(self._q),
             "_s": np.array(self._s),
-            "_filter_mode": np.array(self._mode_combo.currentData() or "gpb2", dtype=object),
+            "_filter_mode": np.array(str(self._mode_combo.currentData() or "gpb2")),
             "_joseph": np.array(self._joseph_check.isChecked()),
             "_P": P,
         }
@@ -1522,11 +1522,11 @@ class GSSMainWindow(QMainWindow):
 
         # Restore filter mode + Joseph flag
         try:
-            fm_str = str(npz["_filter_mode"])
-            idx = self._mode_combo.findData(fm_str)
+            self._joseph_check.setChecked(bool(npz["_joseph"]))
+            # sessions saved before 3.7 store the mode as a pickled object: not restored
+            idx = self._mode_combo.findData(str(npz["_filter_mode"]))
             if idx >= 0:
                 self._mode_combo.setCurrentIndex(idx)
-            self._joseph_check.setChecked(bool(npz["_joseph"]))
         except Exception:  # noqa: BLE001
             pass
 
@@ -1869,7 +1869,8 @@ class GSSMainWindow(QMainWindow):
         # Delegate to _on_load_session but bypass the file dialog.
         # We temporarily override the dialog call by calling the shared body.
         try:
-            npz = np.load(path, allow_pickle=True)
+            # never unpickle: a session file must not be able to run code
+            npz = np.load(path, allow_pickle=False)
         except Exception as exc:  # noqa: BLE001
             QMessageBox.critical(self, "Load session error", f"Cannot read session file:\n{exc}")
             return

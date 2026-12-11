@@ -296,6 +296,8 @@ class GSSFilter:
             if not isinstance(params, NGHMSMParams):
                 self._check_ab()
             self._precompute()  # calls _precompute_stationary() internally
+            if not self._stationary_ok:
+                self._precompute_gpb2()  # first step from the stated initial law
         else:
             # gpb2 / cgo: no AB pre-computation; joseph flag is ignored
             if self._joseph:
@@ -407,6 +409,7 @@ class GSSFilter:
         MAX_ITER = 1000
         TOL = 1e-12
         diff = np.inf
+        self._stationary_ok = True
         for it in range(MAX_ITER):
             mu_new: list[np.ndarray] = []
             P_new: list[np.ndarray] = []
@@ -429,9 +432,11 @@ class GSSFilter:
                 logger.debug("Stationary moments converged in %d iterations (Δ=%.2e)", it + 1, diff)
                 break
         else:
+            self._stationary_ok = False
             logger.warning(
-                "Stationary moments did not fully converge after %d iterations "
-                "(Δ=%.2e). Filter outputs may be slightly biased.",
+                "Stationary moments did not converge after %d iterations (Δ=%.2e): "
+                "no stationary law (explosive regime?). mode='ngh_kf' starts from the "
+                "model's stated initial law instead.",
                 MAX_ITER,
                 diff,
             )
@@ -481,6 +486,10 @@ class GSSFilter:
             # fixed-point's convergence and need no Joseph / PSD-floor stabilisation.
             self._K_gain = [p.noise_cov.M(k) for k in range(K)]
             self._P_post = [p.noise_cov.Gamma(k) for k in range(K)]
+            # Read-out offset c_k = bX_k - M_k bY_k, from the blocks: the
+            # stationary mu_X(k) - M_k mu_Y(k) equals it but diverges when a
+            # regime is explosive (e.g. integrated observations, D = 1).
+            self._c = [p.b(k)[:q] - self._K_gain[k] @ p.b(k)[q:] for k in range(K)]
         else:
             # General route (no AB constraint): per-regime Kalman gain
             # K_k = Σ_XY(k) Σ_YY(k)^{-1} and posterior covariance, constant in n
@@ -504,6 +513,7 @@ class GSSFilter:
                     # Short form: P_post(k) = Σ_XX(k) - K_k Σ_YY(k) K_k^T
                     P_post_k = _psd_floor(_sym(self._S_XX[k] - Kg @ self._S_YY[k] @ Kg.T))
                 self._P_post.append(P_post_k)
+            self._c = [self._mu_X[k] - self._K_gain[k] @ self._mu_Y[k] for k in range(K)]
 
         # --- Pair-conditional regime-update constants ----------------------
         # For each (j, k), the transition moments are the Gaussian convolution of
@@ -540,7 +550,8 @@ class GSSFilter:
             D_k = F[q:, q:]  # D block of F_k  (s, s)
             SV_k = p.noise_cov.Sigma_V(k)  # Σ_V(k)          (s, s)
             for j in range(K):
-                mu_Y_jk = F[q:, :] @ self._mu_z[j] + b_Y
+                # = [C_k, D_k] mu(j) + b_Y(k) - M_t mu_Y(j), written with the offset c_j
+                mu_Y_jk = C_k @ self._c[j] + b_Y
                 # M̃_{j,k} = D_k + C_k M_j : convolution of the read-out law
                 # (reuses the stored read-out gain M_j = _K_gain[j]).
                 M_t = D_k + C_k @ self._K_gain[j]  # (s, s)
@@ -617,7 +628,8 @@ class GSSFilter:
         u = self._reshape_u(u)  # (p, 1) or None
 
         if self._mode == "ngh_kf":
-            init_fn, step_fn = self._init_step_ngh_kf, self._update_step_ngh_kf
+            init_fn = self._init_step_ngh_kf if self._stationary_ok else self._init_step_gpb2
+            step_fn = self._update_step_ngh_kf
         elif self._mode == "cgo":
             init_fn, step_fn = self._init_step_cgo, self._update_step_cgo
         else:  # "gpb2"
@@ -670,7 +682,7 @@ class GSSFilter:
             mu_Y_r = self._mu_Y[r]  # (s, 1)
 
             # log p(y_1 | r_1=r) = log π_∞(r) + log N(y_1; µ_Y(r), Σ_YY(r))
-            log_w[r] = np.log(self._pi_inf[r] + 1e-300) + multivariate_normal.logpdf(
+            log_w[r] = _log0(self._pi_inf[r]) + multivariate_normal.logpdf(
                 y1.ravel(),
                 mean=mu_Y_r.ravel(),
                 cov=self._S_YY[r],
@@ -752,7 +764,7 @@ class GSSFilter:
                 if w < 1e-300:
                     continue
                 # Pair-conditional predictive mean (eq. y_pred_jk)
-                mean_jk = self._mu_Y_jk[j][k] + self._M_t[j][k] @ (y_prev - self._mu_Y[j])
+                mean_jk = self._mu_Y_jk[j][k] + self._M_t[j][k] @ y_prev
                 if has_u:
                     mean_jk = mean_jk + dY_k  # G^Y_k u_{n-1}
                     if has_u2:
@@ -804,8 +816,7 @@ class GSSFilter:
         E_x_r: list[np.ndarray] = []
         Var_x_r: list[np.ndarray] = []
         for k in range(K):
-            nu_k = y_new - self._mu_Y[k]  # (s, 1)
-            e_x = self._mu_X[k] + self._K_gain[k] @ nu_k  # (q, 1)
+            e_x = self._c[k] + self._K_gain[k] @ y_new  # (q, 1)
             if has_u:
                 e_x = e_x + p.N(k) @ u_prev  # slaving input read-out N_k u_{n-1}
             E_x_r.append(e_x)
@@ -903,7 +914,7 @@ class GSSFilter:
             z.append(zk)
             Pc.append(Pk)
             ll[k] = lk
-        log_w = np.log(self._pi_start + 1e-300) + ll
+        log_w = _log0(self._pi_start) + ll
         lse = float(logsumexp(log_w))
         self._z, self._Pc = z, Pc
         self._pi = np.exp(log_w - lse)
@@ -931,7 +942,7 @@ class GSSFilter:
                 zk, Pk, lk = self._kalman_y_update(z_pred, P_pred)
                 z_pair[(j, k)], P_pair[(j, k)] = zk, Pk
                 w_jk = self._pi[j] * p.P[j, k]
-                log_w[j, k] = np.log(self._pi[j] + 1e-300) + np.log(p.P[j, k] + 1e-300) + lk
+                log_w[j, k] = _log0(self._pi[j]) + _log0(p.P[j, k]) + lk
                 y_pred = y_pred + w_jk * (self._H_obs @ z_pred)
 
         log_lik = float(logsumexp(log_w.ravel()))
@@ -1004,7 +1015,7 @@ class GSSFilter:
                 pr, log_norm[j, k] = _precompute_gaussian_logpdf(Sv[j, k])
                 prec[j, k, : pr.shape[0]] = pr  # fewer rows only for a singular Σ_V
         self._cprec, self._clog_norm = prec, log_norm
-        self._clogP = np.log(np.asarray(p.P, dtype=float) + 1e-300)
+        self._clogP = _log0(np.asarray(p.P, dtype=float))
 
         # initial law: Z_0 | r_0 = k ~ N(mu_z0(k), Sigma_z0(k))
         mu0 = np.array(self._mu_z0)[..., 0]  # (K, dim)
@@ -1048,7 +1059,7 @@ class GSSFilter:
         """Initial step: condition the stated initial law p(Z_0 | r_0) on y_1."""
         dev = y1.ravel()[None, :] - self._c0_my  # (K, s)
         white = np.einsum("kab,kb->ka", self._c0_prec, dev)
-        log_w = np.log(self._pi_start + 1e-300) + self._c0_log_norm - 0.5 * np.sum(white**2, axis=1)
+        log_w = _log0(self._pi_start) + self._c0_log_norm - 0.5 * np.sum(white**2, axis=1)
         lse = float(logsumexp(log_w))
         self._m_x = self._c0_mx + np.einsum("kab,kb->ka", self._c0_gain, dev)
         self._V_x = self._c0_V.copy()
@@ -1073,7 +1084,7 @@ class GSSFilter:
         nu = y[None, None, :] - y_pred
         white = np.einsum("jkab,jkb->jka", self._cprec, nu)
         log_w = (
-            np.log(self._pi + 1e-300)[:, None]
+            _log0(self._pi)[:, None]
             + self._clogP
             + self._clog_norm
             - 0.5 * np.sum(white**2, axis=2)
@@ -1143,7 +1154,9 @@ class GSSFilter:
         q, s = p.q, p.s
         self.reset()
 
-        if u is not None and p.p > 0:
+        if u is not None and p.p == 0:
+            raise ValueError("an input u was given but the model has no input gain (p = 0)")
+        if u is not None:
             u = (
                 make_input(u, N, p.p, seed=seed)
                 if isinstance(u, str)
@@ -1207,7 +1220,12 @@ class GSSFilter:
         x_cols = [f"x_{i}" for i in range(q)]
         u_cols = [f"u_{i}" for i in range(p.p)]
         has_x = all(c in df_in.columns for c in x_cols)
-        has_u = p.p > 0 and all(c in df_in.columns for c in u_cols)
+        missing_u = [c for c in u_cols if c not in df_in.columns]
+        if missing_u:
+            raise ValueError(
+                f"the model has an input (p = {p.p}) but the data lack the columns {missing_u}"
+            )
+        has_u = p.p > 0
 
         rows: list[dict] = []
         for _, row_in in df_in.iterrows():
@@ -1284,6 +1302,13 @@ def _safe_solve(A: np.ndarray, B: np.ndarray) -> np.ndarray:
         logger.warning("_safe_solve: singular matrix, falling back to lstsq.")
         X, *_ = np.linalg.lstsq(A, B, rcond=None)
         return X
+
+
+def _log0(x):
+    """Log of probabilities with log 0 = -inf: a forbidden transition or an
+    impossible regime stays impossible (a 1e-300 floor made it merely rare)."""
+    with np.errstate(divide="ignore"):
+        return np.log(x)
 
 
 def _sym(M: np.ndarray) -> np.ndarray:

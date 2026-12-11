@@ -404,3 +404,16 @@ class TestBlockAB:
         assert pu < 1e-12, f"(PU) should hold on the stationary law: {pu:.2e}"
         max_rel, (k, block) = ab_residual_max(p)
         assert max_rel > 0.1 and block == "A", (max_rel, k, block)
+
+
+def test_apply_ab_constraint_keeps_the_input_gains():
+    """--constraint on a model with an exogenous input must keep G (it used to
+    return an autonomous model, p = 0)."""
+    from awesometmc.cli import load_params
+
+    params = load_params("model_gss_K2_q1_s1_consigne")[0]
+    assert params.p == 1
+    out = apply_AB_constraint(params)
+    assert out.p == params.p
+    for k in range(params.K):
+        np.testing.assert_array_equal(out.G(k), params.G(k))

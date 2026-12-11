@@ -176,3 +176,55 @@ class TestMainWindow:
         # in ngh_kf mode the GPB2 note disappears (AB is reported by the blockers)
         win._mode_combo.setCurrentIndex(win._mode_combo.findData("ngh_kf"))
         assert not any("GPB2" in n for n in win._exactness_notes(off_union_model(0.4, 0.2)))
+
+
+_UNPICKLED = []
+
+
+def _mark_unpickled():
+    _UNPICKLED.append(True)
+
+
+class _Payload:
+    def __reduce__(self):
+        return (_mark_unpickled, ())
+
+
+class TestSessionFile:
+    def test_round_trip_without_pickle(self, qtbot, tmp_path, monkeypatch):
+        """A saved session reloads with allow_pickle=False and keeps the filter mode."""
+        from awesometmc.gui import main_window
+
+        monkeypatch.chdir(tmp_path)
+        path = tmp_path / "s.awesomeTMC"
+        monkeypatch.setattr(
+            main_window.QFileDialog, "getSaveFileName", lambda *a, **k: (str(path), "")
+        )
+        win = GSSMainWindow(K=2, q=1, s=1, P=_P)
+        qtbot.addWidget(win)
+        win._mode_combo.setCurrentIndex(win._mode_combo.findData("ngh_kf"))
+        win._on_save_session()
+        assert str(np.load(path, allow_pickle=False)["_filter_mode"]) == "ngh_kf"
+        win._mode_combo.setCurrentIndex(win._mode_combo.findData("gpb2"))
+        win._load_session_from(str(path))
+        assert win._mode_combo.currentData() == "ngh_kf"
+
+    def test_loading_never_unpickles(self, qtbot, tmp_path, monkeypatch):
+        """A session file whose filter mode is a crafted pickled object must not
+        run code when opened (np.load used allow_pickle=True)."""
+        from awesometmc.gui import main_window
+
+        monkeypatch.chdir(tmp_path)
+        good, evil = tmp_path / "good.awesomeTMC", tmp_path / "evil.awesomeTMC"
+        monkeypatch.setattr(
+            main_window.QFileDialog, "getSaveFileName", lambda *a, **k: (str(good), "")
+        )
+        win = GSSMainWindow(K=2, q=1, s=1, P=_P)
+        qtbot.addWidget(win)
+        win._on_save_session()
+        arrays = dict(np.load(good, allow_pickle=False))
+        arrays["_filter_mode"] = np.array(_Payload(), dtype=object)
+        with evil.open("wb") as fh:
+            np.savez(fh, **arrays)
+        win._load_session_from(str(evil))
+        assert _UNPICKLED == []

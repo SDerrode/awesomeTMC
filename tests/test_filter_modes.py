@@ -120,3 +120,34 @@ class TestModeEquivalenceUnderAB:
         h5max, _ = ab_residual_max(params)
         assert h5max < 1e-8, f"built model is not AB-constrained: {h5max:.2e}"
         _assert_modes_agree(params)
+
+
+def test_ngh_kf_exact_with_an_explosive_regime():
+    """Integrated observations (D = 1) make a regime explosive: no stationary
+    law exists. ngh_kf must use the block offset c_k = bX_k - M_k bY_k (not the
+    diverging stationary means) and start from the stated initial law; it then
+    matches the GPB2 (exact on AB) once the read-out has slaved the state."""
+    import logging
+
+    from awesometmc.classes.GSSParams import NGHMSMParams
+
+    a = lambda x: np.array([[x]], dtype=float)  # noqa: E731
+    p = NGHMSMParams.from_free_blocks(
+        K=2, q=1, s=1, P=np.array([[0.95, 0.05], [0.05, 0.95]]),
+        C_list=[a(0.5), a(0.3)], D_list=[a(0.5), a(1.0)],
+        Sigma_U_list=[a(1.0), a(1.0)], Delta_list=[a(0.5), a(0.3)], Sigma_V_list=[a(1.0), a(1.0)],
+        pi0=None, mu_z0_list=[np.zeros((2, 1))] * 2, Sigma_z0_list=[np.eye(2)] * 2,
+        b_list=[np.array([[0.2], [0.1]]), np.array([[-0.1], [0.3]])],
+    )  # fmt: skip
+    ys = [y.ravel() for _, _, _, y in GSSSimulator(p, N=200, seed=3)]
+    logging.disable(logging.WARNING)
+    try:
+        f, g = GSSFilter(p, mode="ngh_kf"), GSSFilter(p, mode="gpb2")
+    finally:
+        logging.disable(logging.NOTSET)
+    rf, rg = [f.step(y) for y in ys], [g.step(y) for y in ys]
+    assert abs(rf[0].log_lik - rg[0].log_lik) < 1e-12  # same first step
+    for a_, b_ in zip(rf[50:], rg[50:]):
+        assert abs(a_.E_x.item() - b_.E_x.item()) < 1e-9
+        assert np.abs(a_.pi - b_.pi).max() < 1e-9
+        assert abs(a_.log_lik - b_.log_lik) < 1e-9

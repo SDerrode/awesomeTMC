@@ -130,6 +130,14 @@ def _read_csv(
         key=lambda h: int(h[2:]),
     )
 
+    u_cols = [h for h in header if h.startswith("u_")]
+    if u_cols:
+        # shortcut: the fits have no input term (G); an input would be absorbed
+        # into the noise covariances, so refuse rather than estimate it wrongly.
+        raise ValueError(
+            f"the CSV holds exogenous input columns {u_cols}: fitting a model with an "
+            "input is not supported (the input would be absorbed into the noise)."
+        )
     if not x_cols:
         raise ValueError("No 'x_*' columns found in CSV header.")
     if not y_cols:
