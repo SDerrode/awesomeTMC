@@ -45,7 +45,7 @@ pip install -e ".[dev]"
 | Extra | Installs | When to use |
 |---|---|---|
 | `gui` | PyQt6, matplotlib | Interactive parameter exploration |
-| `paper` | matplotlib, statsmodels, scikit-learn, requests, yfinance | Reproducing §6 and §7 experiments |
+| `paper` | matplotlib, statsmodels, pyarrow | Reproducing the paper experiments |
 | `dev` | pytest, pytest-cov, pytest-qt, mypy, ruff | Running the test suite and static checks |
 
 ```bash

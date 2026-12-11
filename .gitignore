@@ -25,8 +25,7 @@ data/experiments/*.csv
 data/experiments/*.log
 
 # Real-data raw files in data/real/ are KEPT in the repo:
-#   - sp500_vix.csv (~270 KB)
-#   - enso_sst.csv  (~28 KB)
+#   - enso_sst.csv, stock_bond.csv, rivers/*.csv.gz
 #   - nino*.txt, oni.txt (~24 KB total, raw NOAA dumps)
 # ...except large downloaded caches (re-fetched by the make_*_fig.py scripts):
 data/real/vehicle/

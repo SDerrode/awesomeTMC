@@ -17,7 +17,7 @@ Optional extras:
 | Extra | What it adds |
 |---|---|
 | `[gui]` | PyQt6 and matplotlib, for the graphical interface `awesometmc-gui` |
-| `[paper]` | matplotlib, statsmodels, scikit-learn, yfinance… for the paper experiments |
+| `[paper]` | matplotlib, statsmodels, pyarrow for the paper experiments |
 | `[dev]` | the test suite's dependencies (pytest, pytest-qt, ruff, mypy) |
 | `[docs]` | this site's dependencies (MkDocs, Material, mkdocstrings) |
 

@@ -25,6 +25,7 @@ jobs:
       - name: Install ruff
         # Pinned so `ruff format --check` stays reproducible across runs
         # (a newer ruff can change formatting and break the check spuriously).
+        # Keep in step with the `dev` extra in pyproject.toml.
         run: pip install ruff==0.15.12
 
       - name: Lint (ruff check)
