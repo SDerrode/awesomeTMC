@@ -97,7 +97,6 @@ class MatrixTableWidget(QWidget):
         super().__init__(parent)
         self._q = q
         self._s = s
-        self._n = q + s  # number of rows (legacy name, kept for compatibility)
         self._rows = q + s
         self._cols = (q + s) if cols is None else int(cols)
         self._is_covariance = is_covariance
@@ -289,8 +288,7 @@ class MatrixTableWidget(QWidget):
         """Colour the cell red if the text is not a valid float. Return success."""
         r, c = item.row(), item.column()
         try:
-            float(item.text())
-            ok = True
+            ok = bool(np.isfinite(float(item.text())))  # NaN / inf are not values
         except ValueError:
             ok = False
 
@@ -480,7 +478,7 @@ class StochasticMatrixWidget(QWidget):
     def _validate_cell(self, item: QTableWidgetItem) -> bool:
         try:
             v = float(item.text())
-            ok = v >= 0.0
+            ok = bool(np.isfinite(v)) and v >= 0.0
         except ValueError:
             ok = False
         item.setBackground(QBrush(QColor("white") if ok else _COLOUR_BAD))
@@ -640,13 +638,15 @@ class VectorWidget(QWidget):
 
     def _validate_cell(self, item: QTableWidgetItem) -> bool:
         try:
-            float(item.text())
+            ok = bool(np.isfinite(float(item.text())))  # NaN / inf are not values
+        except ValueError:
+            ok = False
+        if ok:
             item.setBackground(QBrush(QColor("white")))
             item.setForeground(QBrush(QColor("black")))
-            return True
-        except ValueError:
+        else:
             item.setBackground(QBrush(_COLOUR_BAD))
-            return False
+        return ok
 
     def _validate_all(self) -> None:
         all_float = all(

@@ -269,13 +269,9 @@ The `awesometmc/experiments/` package is structured so each script can be
 invoked as a module *or* called from Python:
 
 ```python
-from awesometmc.experiments.run_real_data import (
-    load_enso, run_e1, run_e2, run_e3,
-)
+from awesometmc.experiments.models_paper import _params_from_dict, get_params
 
-data = load_enso(Path("data/real/enso_sst.csv"))
-e2   = run_e2(data, K=3)
-print([s for s in e2["scores"]])
+params = _params_from_dict(get_params("M1"))   # reference model M1 as GSSParams
 ```
 
 This makes it trivial to re-run an experiment with different seeds or

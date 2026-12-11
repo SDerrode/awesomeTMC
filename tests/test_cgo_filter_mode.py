@@ -18,8 +18,7 @@ import numpy as np
 import pytest
 
 from awesometmc.classes import PairGSSParams
-from awesometmc.experiments.models_paper import get_params
-from awesometmc.experiments.run_simulations import _params_from_dict
+from awesometmc.experiments.models_paper import _params_from_dict, get_params
 from awesometmc.filter import GSSFilter
 from tests.test_pair_gss_params import _enumerate, _filter, _random_pair_params, _simulate
 

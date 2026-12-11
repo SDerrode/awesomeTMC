@@ -32,7 +32,7 @@ import numpy as np
 
 from awesometmc.classes.GSSParams import GSSParams
 from awesometmc.classes.GSSSimulator import GSSSimulator
-from awesometmc.experiments.models_paper import get_params
+from awesometmc.experiments.models_paper import _params_from_dict, get_params
 from awesometmc.experiments.reference_filters import (
     exact_mixture_filter,
     gpb2_filter,
@@ -42,7 +42,6 @@ from awesometmc.experiments.reference_filters import (
     single_kalman_filter,
     with_stationary_init,
 )
-from awesometmc.experiments.run_simulations import _params_from_dict
 from awesometmc.filter.gss_filter import GSSFilter
 
 plt = None  # matplotlib.pyplot — imported lazily by _setup_mpl()

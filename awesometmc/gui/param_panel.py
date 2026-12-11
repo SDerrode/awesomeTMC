@@ -816,23 +816,10 @@ class ParamPanel(QWidget):
     def is_valid(self) -> bool:
         return all(tab.is_valid() for tab in self._state_tabs)
 
-    def reapply_active_constraints(self) -> None:
-        """Re-evaluate active AB constraints on each state tab.
-
-        Call this after loading external parameter values (e.g. session
-        restore) to ensure that any checked constraint boxes are re-projected
-        onto the new matrix values.  Does **not** emit ``constraint_toggled``,
-        so no simulation reset is triggered.
-        """
-        for tab in self._state_tabs:
-            if tab.is_AB_constraint_active():
-                tab._recompute_AB()
-
     def sync_constraints_to_data(self, tol: float = 1e-8) -> None:
         """Align each tab's AB checkbox with its loaded data, without altering A, B.
 
-        Use this (rather than :meth:`reapply_active_constraints`) after loading
-        external parameters: it checks the box on regimes whose A, B already
+        Use this after loading external parameters: it checks the box on regimes whose A, B already
         satisfy the closed form and unchecks it elsewhere, so a loaded general
         (non-AB) model is *preserved* rather than silently re-projected onto the
         AB manifold. See :meth:`_StateTab.sync_constraint_to_data`.

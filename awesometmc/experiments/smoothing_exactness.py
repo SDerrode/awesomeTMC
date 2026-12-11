@@ -1567,7 +1567,9 @@ def exp_ab_gauge():
         g_naive.append(_rel(Ex_naive, Ex_s))
         Ex_f, _, _ = exact_mixture_filter(p, ys)
         g_gain.append(_rel(Ex_f, Ex_s))
-        # S2 discriminant: the {C==0} reweighting formula on the wrong branch
+        # S2 on the wrong branch. On AB the per-regime filtered means are exactly
+        # M_k y_n + c_k, so this IS the S4 read-out (equal to ~1e-16), not a
+        # separate check.
         Ex_rw, _ = reweight_smoother(p, ys, kernel_Qab(p, ys))
         g_rw.append(_rel(Ex_rw, Ex_s))
     print("AB gauge (C=0.4, full AB):")
@@ -1581,7 +1583,7 @@ def exp_ab_gauge():
     )
     print(
         f"  S2d reweighting formula under AB       : median"
-        f" {np.median(g_rw):.2f}  (expected O(1) failure)"
+        f" {np.median(g_rw):.2f}  (= S4 on AB, not a separate check)"
     )
     return exact_by_seed
 

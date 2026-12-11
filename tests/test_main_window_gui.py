@@ -409,3 +409,44 @@ class TestAuditGuiFixes9to12:
             pi = _stationary_dist(P)
             np.testing.assert_allclose(pi @ P, pi, atol=1e-10)
             assert abs(pi.sum() - 1) < 1e-12
+
+
+class TestAuditGuiFixes15to19:
+    def test_nan_and_inf_cells_are_invalid(self, qtbot):
+        from awesometmc.gui.matrix_widget import (
+            MatrixTableWidget,
+            StochasticMatrixWidget,
+            VectorWidget,
+        )
+
+        for w in (MatrixTableWidget(1, 1), StochasticMatrixWidget(2), VectorWidget(2)):
+            qtbot.addWidget(w)
+            for bad in ("nan", "inf"):
+                w._table.item(0, 0).setText(bad)
+                assert not w.is_valid(), (type(w).__name__, bad)
+
+    def test_a_finished_worker_is_freed_by_the_next_run(self, qtbot):
+        win = GSSMainWindow(K=2, q=1, s=1, P=_P)
+        qtbot.addWidget(win)
+
+        class _Done:
+            freed = False
+
+            def isRunning(self):
+                return False
+
+            def deleteLater(self):
+                self.freed = True
+
+        old = _Done()
+        win._release(old)
+        assert old.freed
+
+    def test_nan_innovations_are_labelled_invalid(self, qtbot):
+        win = GSSMainWindow(K=2, q=1, s=1, P=_P)
+        qtbot.addWidget(win)
+        x = np.random.default_rng(0).standard_normal((200, 1))
+        x[50] = np.nan
+        win._apply_innovation_diagnostics(x)
+        assert "invalid" in win._innov_lb_badges[0].text()  # was "autocor."
+        assert "invalid" in win._innov_jb_badges[0].text()

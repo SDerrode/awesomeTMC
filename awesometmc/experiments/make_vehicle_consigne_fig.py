@@ -9,8 +9,9 @@ slaving read-out for the yaw rate on held-out data:
 
     yaw_n  ≈  M_r · a_lat_n  +  N_r · steering_n          (regime r = observed speed band)
 
-i.e. the exact CGOMSM2 read-out X_n = M_{r_n} y_n + N_{r_n} u_{n-1} with
-X = yaw rate, Y = lateral acceleration, u = steering. Four estimators are compared
+i.e. a read-out of the CGOMSM2 form X_n = M_{r_n} y_n + N_{r_n} u with X = yaw
+rate, Y = lateral acceleration, u = steering; the steering is taken at the same
+step n (the model's read-out uses u_{n-1}; one step is 10 ms here). Four estimators are compared
 on held-out files: with/without the consigne, with/without the speed regime.
 
     python -m awesometmc.experiments.make_vehicle_consigne_fig
@@ -33,8 +34,9 @@ import pandas as pd
 
 FIGSHARE_AGGRESSIVE = "https://ndownloader.figshare.com/files/52533854"  # aggressive_driver.zip
 FIGSHARE_AGGRESSIVE_MD5 = "cb3acee1cabe0183cf74b2f83ddd4abc"  # computed_md5 of file 52533854 (API)
-CACHE = Path("data/real/vehicle")
-OUT = Path("manuscrits/rapports/rapport_consigne/figures/vehicle_consigne.pdf")
+ROOT = Path(__file__).resolve().parents[2]  # repository root, whatever the cwd
+CACHE = ROOT / "data/real/vehicle"
+OUT = ROOT / "manuscrits/rapports/rapport_consigne/figures/vehicle_consigne.pdf"
 
 YAW = "Yaw rate [deg/s]"
 ALAT = "Lateral acceleration [g]"

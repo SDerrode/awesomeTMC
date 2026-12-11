@@ -30,8 +30,7 @@ from scipy.stats import multivariate_normal
 
 from awesometmc.classes.GSSParams import GSSParams
 from awesometmc.classes.GSSSimulator import GSSSimulator
-from awesometmc.experiments.models_paper import get_params
-from awesometmc.experiments.run_simulations import _params_from_dict
+from awesometmc.experiments.models_paper import _params_from_dict, get_params
 from awesometmc.filter.gss_smoother import _forward_backward
 from awesometmc.learning.semi_supervised import (
     _compute_log_emissions,
