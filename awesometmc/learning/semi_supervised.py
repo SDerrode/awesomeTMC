@@ -919,7 +919,7 @@ def main() -> None:
 
     print(f"\nModel saved   : {out_path}")
     print(f"Class name    : {class_name}")
-    print(f"Use with      : python -m awesometmc.simulate --model {stem} -N 1000 --seed 42")
+    print(f"Use with      : awesometmc-simulate --model {stem} -N 1000 --seed 42")
 
 
 if __name__ == "__main__":

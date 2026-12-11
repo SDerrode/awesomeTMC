@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+- **`python -m awesometmc.simulate` and `python -m awesometmc.filter.main`.** They duplicated
+  `awesometmc-simulate` and `awesometmc-filter` (about 700 lines) and had already drifted from them.
+  Use the `awesometmc-*` commands; the options `--no-save`, `--log-level` and `-v`, and simulating and
+  filtering in one command, are gone.
+
 ### Added
 - **`awesometmc/experiments/smoothing_exactness.py` — covariance pass of the collapsed RTS smoothers.**
   `collapsed_rts_smoother(..., with_cov=True)` also carries the covariances backward (Kim's pair
