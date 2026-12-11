@@ -2,9 +2,10 @@
 """
 awesometmc/experiments/make_paper_figures.py
 =====================================
-Regenerate, into ``manuscrits/papiers/CGOMSM2/figures/``, exactly the figures used in the
-IEEE TAC paper *Marginal Markovianity and Exact Filtering in Gaussian Switching
-Systems*:
+Regenerate, into ``results/earlier_draft/figures/``, the figures of an earlier draft of
+the IEEE TAC paper (*Exact Constant-Gain Filtering in Gaussian Markov Switching
+Systems*). The final paper uses none of them: its figures come from
+``tac_stationary.py`` and ``tac_rivers.py``.
 
     e2_speed.pdf          Fig. 4   computational cost         study.exp_speed
     e8_c_influence.pdf    Fig. 5 (top)  sweeping C            study.exp_c_influence
@@ -26,7 +27,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-OUT = Path("manuscrits/papiers/CGOMSM2")
+OUT = Path("results/earlier_draft")
 FIG = OUT / "figures"
 
 
