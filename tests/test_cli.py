@@ -339,3 +339,18 @@ def test_gui_without_pyqt(monkeypatch, capsys):
     monkeypatch.setattr(builtins, "__import__", fake_import)
     assert cli.main_gui([]) == 2
     assert "[gui]" in capsys.readouterr().err
+
+
+def test_legacy_simulate_honours_the_output_name(tmp_path, monkeypatch):
+    """python -m awesometmc.simulate --output dir/name.csv used to write an
+    auto-named file in dir/ and ignore name.csv."""
+    import sys
+
+    from awesometmc import simulate
+
+    monkeypatch.chdir(tmp_path)  # the module writes its log under ./logs
+    out = tmp_path / "out" / "my_run.csv"
+    argv = ["simulate", "--model", "model_gss_K2_q1_s1", "-N", "50", "--seed", "0"]
+    monkeypatch.setattr(sys, "argv", [*argv, "--output", str(out), "-v", "0"])
+    simulate.main()
+    assert [p.name for p in (tmp_path / "out").iterdir()] == ["my_run.csv"]
