@@ -54,13 +54,13 @@ def main() -> None:
         help="Model name in awesometmc/models/ (e.g. model_gss_K2_q1_s1). "
         "Overrides -K/-q/-s when provided.",
     )
-    parser.add_argument("-K", type=int, default=2, help="Number of Markov states (default 2)")
-    parser.add_argument("-q", type=int, default=1, help="Hidden dimension (default 1)")
-    parser.add_argument("-s", type=int, default=1, help="Observed dimension (default 1)")
+    parser.add_argument("-K", type=int, help="Number of Markov states (default 2)")
+    parser.add_argument("-q", type=int, help="Hidden dimension (default 1)")
+    parser.add_argument("-s", type=int, help="Observed dimension (default 1)")
     args = parser.parse_args()
 
     model = None
-    K, q, s = args.K, args.q, args.s
+    K, q, s = args.K or 2, args.q or 1, args.s or 1
     P = None
 
     if args.model:
@@ -72,8 +72,8 @@ def main() -> None:
         except Exception as exc:  # noqa: BLE001
             print(f"[ERROR] Could not load model '{args.model}': {exc}", file=sys.stderr)
             sys.exit(1)
-    else:
-        # No model specified → load the Reference preset (K=2, q=1, s=1) by default
+    elif args.K is None and args.q is None and args.s is None:
+        # No model and no size → load the Reference preset (K=2, q=1, s=1)
         try:
             model = PRESETS[0].load()
             p = model.get_params()

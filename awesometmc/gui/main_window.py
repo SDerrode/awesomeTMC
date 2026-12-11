@@ -774,6 +774,7 @@ class GSSMainWindow(QMainWindow):
         self._sync_menu_actions()
         self._mse_frame.setVisible(False)
         self._innov_frame.setVisible(False)
+        self._right_tabs.setTabEnabled(1, False)  # Predicted-Y of the previous run
         self._plot_panel.clear_filter_overlay()
         self._set_status("")
         self._op_t0 = time.perf_counter()
@@ -1361,6 +1362,9 @@ class GSSMainWindow(QMainWindow):
         self._btn_regime_diag.setEnabled(True)  # B7/B8
         self._sync_menu_actions()
         self._mse_frame.setVisible(False)
+        self._innov_frame.setVisible(False)  # results of the previous run
+        self._btn_innov_hist.setEnabled(False)
+        self._right_tabs.setTabEnabled(1, False)
 
         info = f"Loaded {len(ns)} steps from '{pathlib.Path(path).name}'"
         if not has_x:
@@ -1548,6 +1552,7 @@ class GSSMainWindow(QMainWindow):
             pass
 
         # --- 2. Clear and restore simulation data ---
+        self._cancel_active_workers()  # drop the previous run's filter moments
         self._state.reset()
         self._plot_panel.clear()
         self._mse_frame.setVisible(False)
@@ -1889,6 +1894,9 @@ class GSSMainWindow(QMainWindow):
         self._btn_regime_diag.setEnabled(True)
         self._sync_menu_actions()
         self._mse_frame.setVisible(False)
+        self._innov_frame.setVisible(False)  # results of the previous run
+        self._btn_innov_hist.setEnabled(False)
+        self._right_tabs.setTabEnabled(1, False)
         info = f"Loaded {len(ns)} steps from '{pathlib.Path(path).name}'"
         if not has_x:
             info += "  (no ground-truth X)"
@@ -2024,7 +2032,7 @@ class GSSMainWindow(QMainWindow):
         dlg = _RegimeDiagDialog(
             K=self._K,
             rs=rs,
-            P=self._P,
+            P=self._state.params.P if self._state.params is not None else self._P,
             pis=pis,
             parent=self,
         )
@@ -2588,6 +2596,9 @@ class GSSMainWindow(QMainWindow):
                 self._P = np.asarray(p["P"])
                 self._p_widget.set_matrix(self._P)
                 self._update_stationary_display()
+            # check AB where the loaded A, B satisfy it, and save them as the
+            # values to restore if the box is unchecked (as session restore does)
+            self._param_panel.sync_constraints_to_data()
         finally:
             self._param_panel.blockSignals(False)
             self._p_widget.blockSignals(False)
