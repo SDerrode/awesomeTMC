@@ -793,13 +793,15 @@ def exp_robustness(outdir: Path) -> dict:
         rho = max(float(np.max(np.abs(np.linalg.eigvals(p.f_matrix.F(k))))) for k in range(p.K))
         if rho >= 0.999:
             continue
+        # start from the perturbed model's own stationary law, as ngh_kf assumes
+        p = with_stationary_init(p)
         used.append(eps)
         eh, ei = [], []
         for sd in seeds:
             _, _, ys = _simulate(p, N, seed=200 + sd)
             ExX, _, _ = exact_mixture_filter(p, ys)  # ground truth on perturbed model
             ExH, _, _ = _run(p, ys, "ngh_kf")
-            ExI, _, _ = _run(p, ys, "gpb2")
+            ExI = imm_filter(p, ys)[0]  # the labelled pairwise IMM, not GPB2
             eh.append(_rmse(ExH, ExX))
             ei.append(_rmse(ExI, ExX))
         rmse_ab.append(float(np.mean(eh)))
