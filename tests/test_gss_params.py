@@ -389,3 +389,28 @@ class TestValidationUnderOptimize:
         assert "K must be" in res.stderr, (
             f"structural validation did not fire under -O:\n{res.stderr}"
         )
+
+
+def test_b_list_is_validated():
+    """b_list of the wrong length, shape or with NaN was accepted (or failed later)."""
+    p = _make_valid_params()
+    kw = dict(K=2, q=1, s=1, P=p.P, f_matrix=p.f_matrix, noise_cov=p.noise_cov, pi0=p.pi0,
+              mu_z0_list=[p.mu_z0(k) for k in range(2)],
+              Sigma_z0_list=[p.Sigma_z0(k) for k in range(2)])  # fmt: skip
+    GSSParams(**kw, b_list=[np.ones((2, 1)), np.ones(2)])  # (dim_z, 1) or (dim_z,)
+    for bad in ([np.ones((2, 1))], [np.ones((2, 1)), np.ones((1, 2, 1))],
+                [np.ones((2, 1)), np.array([[np.nan], [0.0]])]):  # fmt: skip
+        with pytest.raises(ParamError, match="b_list"):
+            GSSParams(**kw, b_list=bad)
+
+
+def test_unknown_constraint_is_refused():
+    """A misspelt constraint ('AB', 'ab ') was silently ignored."""
+    from awesometmc.learning.semi_supervised import fit_semi_supervised
+    from awesometmc.learning.supervised import fit_supervised
+
+    xs, ys = np.zeros((10, 1)), np.zeros((10, 1))
+    with pytest.raises(ValueError, match="constraint"):
+        fit_supervised(np.zeros(10, int), xs, ys, 1, 1, 1, constraint="AB")
+    with pytest.raises(ValueError, match="constraint"):
+        fit_semi_supervised(xs, ys, 2, constraint="AB")

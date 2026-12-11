@@ -691,6 +691,8 @@ def fit_semi_supervised(
     standard (monotone log-likelihood) and the constraint is enforced as a
     post-hoc projection — matching the supervised estimator's behaviour.
     """
+    if constraint not in (None, "ab"):
+        raise ValueError(f"constraint must be None or 'ab', got {constraint!r}")
     q = xs.shape[1]
     s = ys.shape[1]
     Z = np.hstack([xs, ys])

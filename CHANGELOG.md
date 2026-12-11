@@ -63,6 +63,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`python -m awesometmc.simulate --output dir/name.csv`** now writes `name.csv`; it used only the
   directory.
 - **CI.** The PyPI publish action is pinned to a commit, and workflows default to read-only.
+- **The GUI keeps the input.** Sessions now save the input dimension, the gains G and the input
+  sequence u; the CSV export writes the `u_*` columns, and loading a CSV reads them (a model with an
+  input refuses a CSV without them). Sessions saved by earlier versions load as autonomous.
+- **Broken columns.** `awesometmc-filter` refuses NaN or infinite values in `u_*` and `x_*`, and a
+  regime column `r` that is not integer; `--json` writes NaN and inf as `null` (they are not JSON).
+- **A simulated CSV is a valid `--input`**: its `u_*` columns are read.
+- **`constraint`** other than `None` or `"ab"` raises in `fit_supervised` and `fit_semi_supervised`
+  (it was ignored); **`b_list`** is checked by `GSSParams` (length, shape, finite values).
 
 ## [3.6.0] — 2026-12-04
 

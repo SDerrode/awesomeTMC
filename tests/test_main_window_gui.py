@@ -228,3 +228,54 @@ class TestSessionFile:
             np.savez(fh, **arrays)
         win._load_session_from(str(evil))
         assert _UNPICKLED == []
+
+
+class TestInputPersistence:
+    """The input u and its gains G used to be lost: the session saved neither,
+    the CSV export had no u_* columns, and a loaded CSV set u = None."""
+
+    @staticmethod
+    def _window_with_input(qtbot):
+        win = GSSMainWindow(K=2, q=1, s=1, P=_P)
+        qtbot.addWidget(win)
+        win._input_dim_spin.setValue(1)
+        for k in range(2):
+            win._param_panel._state_tabs[k].set_G_r(np.array([[0.3 + k], [-0.2]]))
+        N = 6
+        U = np.linspace(-1.0, 1.0, N).reshape(N, 1)
+        rng = np.random.default_rng(0)
+        win._state.store_data(
+            list(range(N)), [0, 1] * 3, rng.normal(size=(N, 1)), rng.normal(size=(N, 1)), 0, u=U
+        )
+        return win, U
+
+    def test_session_keeps_input(self, qtbot, tmp_path, monkeypatch):
+        from awesometmc.gui import main_window
+
+        monkeypatch.chdir(tmp_path)
+        path = tmp_path / "s.awesomeTMC"
+        monkeypatch.setattr(
+            main_window.QFileDialog, "getSaveFileName", lambda *a, **k: (str(path), "")
+        )
+        win, U = self._window_with_input(qtbot)
+        G = win._param_panel.get_G_r_list()
+        win._on_save_session()
+        win._input_dim_spin.setValue(0)
+        win._state.u = None
+        win._load_session_from(str(path))
+        assert win._input_dim_spin.value() == 1
+        for k in range(2):
+            np.testing.assert_array_equal(win._param_panel.get_G_r_list()[k], G[k])
+        np.testing.assert_array_equal(win._state.u, U)
+
+    def test_csv_keeps_input(self, qtbot, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)  # _on_save writes under ./data/simulated
+        from awesometmc.gui import main_window
+
+        monkeypatch.setattr(main_window.QMessageBox, "information", lambda *a, **k: None)
+        win, U = self._window_with_input(qtbot)
+        win._on_save()
+        (csv_path,) = (tmp_path / "data" / "simulated").glob("*.csv")
+        win._state.u = None
+        win._load_csv_from(str(csv_path))
+        np.testing.assert_allclose(win._state.u, U)

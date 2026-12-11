@@ -100,10 +100,12 @@ class _SessionState:
         self.filter_pis = pis
         self.filter_log_lik = log_lik_total
 
-    def load_external(self, ns, rs, xs, ys, params: object, signature: tuple | None) -> None:
+    def load_external(
+        self, ns, rs, xs, ys, params: object, signature: tuple | None, u: np.ndarray | None = None
+    ) -> None:
         """User loaded an external CSV: store it with the live GUI params."""
         self.data = (ns, rs, xs, ys, None)
         self.params = params
         self.params_signature = signature
-        self.u = None  # loaded data carries no input sequence (recomputed on filter)
+        self.u = u  # the input columns u_* of the CSV (None for an autonomous model)
         self._clear_filter()  # any previous filter results belong to the old data

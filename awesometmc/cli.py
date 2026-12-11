@@ -374,7 +374,17 @@ def _print_table(rows: list[dict[str, Any]], columns: list[str]) -> None:
 
 
 def _dump_json(obj: Any) -> None:
-    print(json.dumps(obj, indent=2, ensure_ascii=False))
+    # NaN / inf are not JSON: write them as null
+    def clean(v: Any) -> Any:
+        if isinstance(v, float) and not np.isfinite(v):
+            return None
+        if isinstance(v, dict):
+            return {k: clean(x) for k, x in v.items()}
+        if isinstance(v, (list, tuple)):
+            return [clean(x) for x in v]
+        return v
+
+    print(json.dumps(clean(obj), indent=2, ensure_ascii=False, allow_nan=False))
 
 
 def _base_parser(prog: str, description: str, *, model: bool = True) -> argparse.ArgumentParser:
@@ -623,9 +633,18 @@ def main_filter(argv: Sequence[str] | None = None) -> int:
         if params.p > 0:
             default_u = [f"u_{i}" for i in range(params.p)]
             U = df[_columns(df, args.u_columns, default_u, "input")].to_numpy(dtype=float)
+            if not np.isfinite(U).all():
+                raise CLIError("the input columns contain missing or infinite values")
         xcols = [f"x_{i}" for i in range(params.q)]
         X = df[xcols].to_numpy(dtype=float) if all(c in df.columns for c in xcols) else None
-        R = df["r"].to_numpy(dtype=int) if "r" in df.columns else None
+        if X is not None and not np.isfinite(X).all():
+            raise CLIError("the state columns x_* contain missing or infinite values")
+        R = None
+        if "r" in df.columns:
+            r = df["r"].to_numpy(dtype=float)
+            if not (np.isfinite(r).all() and np.all(r == np.round(r))):
+                raise CLIError("the regime column r must hold integers, with no missing value")
+            R = r.astype(int)
 
         names = _parse_filters(args.filters, params)
         from awesometmc.experiments.reference_filters import with_stationary_init

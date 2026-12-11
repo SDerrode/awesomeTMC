@@ -336,6 +336,8 @@ def fit_supervised(
         sequence (cannot estimate P row), or never appears as a
         *destination* (cannot estimate F(k) by OLS).
     """
+    if constraint not in (None, "ab"):
+        raise ValueError(f"constraint must be None or 'ab', got {constraint!r}")
     dim_z = q + s
     N = len(rs)
 
