@@ -35,6 +35,7 @@ from awesometmc.experiments.smoothing_exactness import (
     onestep_collapsed_smoother,
     pair_rts_smoother,
     random_cross_annihilation_params,
+    random_family_params,
     slaved_init,
 )
 from awesometmc.experiments.study import _simulate
@@ -61,9 +62,10 @@ def test_kim_weights_exact_on_the_intersection(bank):
     p = memoryless_c0_model()
     for sd in range(2):
         ys = _record(p, sd)
-        Ex_s, _, gam_ex = exact_path_smoother(p, ys)
-        Ex, gam = collapsed_rts_smoother(p, ys, bank, "kim")
+        Ex_s, Vx_s, gam_ex = exact_path_smoother(p, ys)
+        Ex, Vx, gam = collapsed_rts_smoother(p, ys, bank, "kim", with_cov=True)
         assert _rel(Ex, Ex_s) < TOL
+        assert _rel(Vx, Vx_s) < TOL
         assert _rel(gam, gam_ex) < TOL
 
 
@@ -80,12 +82,13 @@ def test_kim_weights_on_c0_with_memory_regimes_exact_state_biased(bank):
 def test_on_ab_kim_is_biased_and_gpb2_pair_rts_exact():
     p = ab_model(0.4)
     ys = _record(p)
-    Ex_s, _, gam_ex = exact_path_smoother(p, ys)
+    Ex_s, Vx_s, gam_ex = exact_path_smoother(p, ys)
     Ex_k, gam_k = collapsed_rts_smoother(p, ys, "gpb2", "kim")
     assert _rel(gam_k, gam_ex) > 1e-3
     assert _rel(Ex_k, Ex_s) > 1e-3
-    Ex_p, gam_p = collapsed_rts_smoother(p, ys, "gpb2", "pair")
+    Ex_p, Vx_p, gam_p = collapsed_rts_smoother(p, ys, "gpb2", "pair", with_cov=True)
     assert _rel(Ex_p, Ex_s) < TOL
+    assert _rel(Vx_p, Vx_s) < TOL
     assert _rel(gam_p, gam_ex) < TOL
 
 
@@ -156,3 +159,37 @@ def test_fixed_lag_smoother_exact_on_the_gpb2_domain(make):
     Ex, Vx = fixed_lag_collapsed_smoother(p, ys, 3)
     assert _rel(Ex, Ex_s) < TOL
     assert _rel(Vx, Vx_s) < TOL
+
+
+@pytest.mark.parametrize("bank, weights", [("gpb2", "kim"), ("imm", "kim"), ("gpb2", "pair")])
+def test_covariance_pass_leaves_mean_and_regimes_unchanged(bank, weights):
+    p = cgo_memory_model()
+    ys = _record(p)
+    Ex, Vx, gam = collapsed_rts_smoother(p, ys, bank, weights, with_cov=True)
+    Ex0, gam0 = collapsed_rts_smoother(p, ys, bank, weights)
+    assert np.array_equal(Ex, Ex0)
+    assert np.array_equal(gam, gam0)
+    assert np.all(np.linalg.eigvalsh(Vx) > 0)
+
+
+@pytest.mark.parametrize("family", ["C0A0", "AMC", "AB"])
+def test_covariance_pass_exact_on_random_models_of_the_domains(family):
+    p = random_family_params(np.random.default_rng(11), 2, 2, 1, family)
+    ys = _record(p)
+    _, Vx_s, _ = exact_path_smoother(p, ys)
+    _, Vx_p, _ = collapsed_rts_smoother(p, ys, "gpb2", "pair", with_cov=True)
+    assert _rel(Vx_p, Vx_s) < TOL
+    _, Vx_k, _ = collapsed_rts_smoother(p, ys, "gpb2", "kim", with_cov=True)
+    if family == "C0A0":
+        assert _rel(Vx_k, Vx_s) < TOL
+    else:
+        assert _rel(Vx_k, Vx_s) > 1e-4
+
+
+def test_covariance_pass_biased_on_c0_with_memory():
+    p = cgo_memory_model()
+    ys = _record(p)
+    _, Vx_s, _ = exact_path_smoother(p, ys)
+    for bank, weights in (("gpb2", "kim"), ("imm", "kim"), ("gpb2", "pair")):
+        _, Vx, _ = collapsed_rts_smoother(p, ys, bank, weights, with_cov=True)
+        assert _rel(Vx, Vx_s) > 1e-4
