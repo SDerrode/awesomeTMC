@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`awesometmc/experiments/smoothing_exactness.py` — covariance pass of the collapsed RTS smoothers.**
+  `collapsed_rts_smoother(..., with_cov=True)` also carries the covariances backward (Kim's pair
+  recursion P^{jk}_{n|N} = P_n(j) + G^{jk} (P_{n+1|N}(k) - P^{jk}_{n+1|n}) G^{jk T}, merged over the
+  arrival regime and then over the regime by the law of total covariance) and returns `(Ex, Vx, gam)`;
+  the default call and its results are unchanged. New sub-experiment S13g: against the exact smoothed
+  covariance, Kim's smoother and the IMM-RTS are exact on {C==0, A==0} and the GPB2 pair-RTS on
+  {A==MC} (about 1e-15), and the covariance is biased wherever the mean is. Six new tests in
+  `tests/test_classical_smoothers.py`.
+
 ## [3.6.0] — 2026-12-04
 
 Command-line tools and documentation site; no change in filtering or smoothing results.

@@ -97,7 +97,9 @@ S13 Classical collapsed smoothers (exactness domains, the analogue for the
     included; the IMM pair-RTS likewise; the GPB2 pair-RTS is exact on
     {A==MC} (S7), and HBH nowhere (inapplicable where F_r is singular).
     Random matrix models (K <= 3, q = 2, s <= 2) of each family confirm the
-    map.  The K^2 embedding of an AB model (Section V-E of the exactness
+    map.  S13g runs the covariance pass of the RTS-type smoothers (Kim's
+    pair covariance recursion, merged by the law of total covariance): the
+    smoothed covariance is exact where the mean is, and biased elsewhere.  The K^2 embedding of an AB model (Section V-E of the exactness
     paper) transports the exact filter and the smoothed regimes to machine
     precision, and Kim / IMM-RTS with K^2 modes realize the exact smoother of
     the embedded model -- which misses the CGOMSM2 smoother by the order of
@@ -921,7 +923,7 @@ def imm_pair_bank(params, ys):
     return zs, Ps, alpha, A_n
 
 
-def collapsed_rts_smoother(params, ys, bank="gpb2", weights="kim"):
+def collapsed_rts_smoother(params, ys, bank="gpb2", weights="kim", with_cov=False):
     """Classical collapsed RTS smoother, parameterized by its two choices.
 
     bank: the forward per-regime summaries -- 'gpb2' (the Kim filter: per-pair
@@ -938,6 +940,12 @@ def collapsed_rts_smoother(params, ys, bank="gpb2", weights="kim"):
     IEEE TAES 48(3), 2012 -- our transcription, not checked against the
     original); ('gpb2', 'pair') reproduces pair_rts_smoother (S7).
     Returns the smoothed state mean (N, q) and regime posterior (N, K).
+
+    with_cov=True also carries the covariances backward and returns
+    (Ex, Vx, gam), Vx (N, q, q) the smoothed state covariance: per pair,
+    P^{jk}_{n|N} = P_n(j) + G^{jk} (P_{n+1|N}(k) - F_k P_n(j) F_k^T - SW_k)
+    G^{jk T} (Kim, 1994), merged over the arrival regime and then over the
+    regime with the spread of the means (law of total covariance).
     """
     K, q, s = params.K, params.q, params.s
     dim = q + s
@@ -959,8 +967,17 @@ def collapsed_rts_smoother(params, ys, bank="gpb2", weights="kim"):
     else:
         gam[N - 1] = alpha[N - 1]
     Ex = np.zeros((N, q))
+    Vx = np.zeros((N, q, q))
     zsm = zs[N - 1].copy()  # (K, dim, 1) smoothed per-regime pair means
+    Psm = Ps[N - 1].copy()  # (K, dim, dim) smoothed per-regime pair covariances
+
+    def _state_cov(n):
+        for j in range(K):
+            d = zsm[j, :q, 0] - Ex[n]
+            Vx[n] += gam[n, j] * (Psm[j, :q, :q] + np.outer(d, d))
+
     Ex[N - 1] = gam[N - 1] @ zsm[:, :q, 0]
+    _state_cov(N - 1)
     for n in range(N - 2, -1, -1):
         if weights == "pair":
             xi = (alpha[n][:, None] * A_n[n]) * beta[n + 1][None, :]
@@ -971,20 +988,31 @@ def collapsed_rts_smoother(params, ys, bank="gpb2", weights="kim"):
             xi = alpha[n][:, None] * params.P * ratio[None, :]
             gam[n] = xi.sum(axis=1)
         new = np.zeros_like(zsm)
+        newP = Ps[n].copy()
         for j in range(K):
             wj = xi[j].sum()
             new[j] = zs[n, j]
             if wj <= 1e-300:
                 continue
+            pairs = []
             for k in range(K):
                 if xi[j, k] <= 0.0:
                     continue
                 Ppred = F[k] @ Ps[n, j] @ F[k].T + SW[k]
                 G = Ps[n, j] @ F[k].T @ np.linalg.pinv(Ppred)
-                new[j] = new[j] + xi[j, k] / wj * (G @ (zsm[k] - F[k] @ zs[n, j] - b[k]))
-        zsm = new
+                corr = G @ (zsm[k] - F[k] @ zs[n, j] - b[k])
+                new[j] = new[j] + xi[j, k] / wj * corr
+                if with_cov:
+                    pairs.append(
+                        (xi[j, k] / wj, zs[n, j] + corr, Ps[n, j] + G @ (Psm[k] - Ppred) @ G.T)
+                    )
+            if with_cov:
+                newP[j] = sum(w * (P + (z - new[j]) @ (z - new[j]).T) for w, z, P in pairs)
+        zsm, Psm = new, newP
         Ex[n] = gam[n] @ zsm[:, :q, 0]
-    return Ex, gam
+        if with_cov:
+            _state_cov(n)
+    return (Ex, Vx, gam) if with_cov else (Ex, gam)
 
 
 def onestep_collapsed_smoother(params, ys, bank="gpb2"):
@@ -2381,6 +2409,49 @@ def exp_fixed_lag_robustness(etas=(0.02, 0.08, 0.3), lags=(1, 2, 3, 5, N_STEPS -
     return out
 
 
+def exp_classical_smoothers_cov():
+    """S13g: the covariance pass of the classical collapsed RTS smoothers
+    (collapsed_rts_smoother(..., with_cov=True)) against the exact smoothed
+    covariance: Kim's smoother and the IMM-RTS carry the exact covariance on
+    {C==0, A==0}, the GPB2 pair-RTS on {A==MC}; on the other gauges the
+    covariance is biased like the mean."""
+    gauges = (
+        ("{C==0, A==0}      ", memoryless_c0_model),
+        ("AB (C=0.4)        ", lambda: ab_model(0.4, dB=0.0)),
+        ("{A==MC} \\ AB      ", lambda: ab_model(0.4, dB=0.15)),
+        ("{C==0}, memory    ", cgo_memory_model),
+    )
+    labels = [lab for lab, _, _ in CLASSICAL_SMOOTHERS]
+    print(
+        "S13g covariance pass of the RTS-type smoothers -- median error of the smoothed covariance:"
+    )
+    print("    " + " " * 20 + "".join(f"{lab[:26]:>28s}" for lab in labels))
+    rng = np.random.default_rng(SEED0 + 1317)
+    out = {}
+    for name, mk in gauges:
+        p = mk()
+        ev = {lab: [] for lab in labels}
+        for sd in range(N_SEEDS):
+            _, _, ys = _simulate(p, N_STEPS, seed=SEED0 + sd)
+            _, Vx_s, _ = exact_path_smoother(p, ys)
+            for lab, bank, w in CLASSICAL_SMOOTHERS:
+                ev[lab].append(_rel(collapsed_rts_smoother(p, ys, bank, w, with_cov=True)[1], Vx_s))
+        out[name.strip()] = {lab: np.median(ev[lab]) for lab in labels}
+        print(f"    {name:20s}" + "".join(f"{np.median(ev[lab]):>28.1e}" for lab in labels))
+    print("  random models (6 per row, K=2 q=2 s=1, N=9), max over models of the covariance error:")
+    for fam in ("C0A0", "C0mem", "AMC", "AB"):
+        ev = {lab: [] for lab in labels}
+        for sd in range(6):
+            p = random_family_params(rng, 2, 2, 1, fam)
+            _, _, ys = _simulate(p, 9, seed=SEED0 + 1370 + sd)
+            _, Vx_s, _ = exact_path_smoother(p, ys)
+            for lab, bank, w in CLASSICAL_SMOOTHERS:
+                ev[lab].append(_rel(collapsed_rts_smoother(p, ys, bank, w, with_cov=True)[1], Vx_s))
+        out[fam] = {lab: np.max(ev[lab]) for lab in labels}
+        print(f"    {fam:20s}" + "".join(f"{np.max(ev[lab]):>28.1e}" for lab in labels))
+    return out
+
+
 def main():
     print(f"[smoothing_exactness] N={N_STEPS}, {N_SEEDS} seeds, ground truth K^N path smoother\n")
     exact_ab = exp_ab_gauge()
@@ -2406,6 +2477,8 @@ def main():
     exp_time_reversal()
     print()
     exp_classical_smoothers()
+    print()
+    exp_classical_smoothers_cov()
     print()
     exp_onestep_robustness()
     print()
