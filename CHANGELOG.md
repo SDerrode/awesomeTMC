@@ -85,6 +85,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **GPB2 is about 2.7× faster** (`GSSFilter(mode="gpb2")`: the K² pairs are updated at once, one batched
   Cholesky) and **the reference RBPF about 40× faster** (particles updated as one stack, same random
   stream). Estimates are unchanged (to 5e-16 and 3e-15).
+- **One IMM and one GPB2 in the experiments.** `reference_filters.imm_bank` and `gpb2_bank` are the
+  only forward passes: `imm_filter` and `gpb2_filter` read their moments from them, and the smoothers
+  of `smoothing_exactness` use them instead of three private copies (−120 lines). All results are
+  unchanged (176 outputs compared, to 2e-15); IMM is about 2× and GPB2 5× faster (K = 3, N = 3000).
 
 ## [3.6.0] — 2026-12-04
 
