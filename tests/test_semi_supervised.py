@@ -7,8 +7,8 @@ Unit tests for awesometmc.learning.semi_supervised.
 Coverage
 --------
 - _log_mvn_batch: matches scipy reference, vectorisation correct
-- _forward / _backward: shapes, log_lik agrees with brute-force enumeration
-- _compute_xi: marginals consistent with γ
+- forward-backward (shared with gss_smoother): log_lik agrees with brute-force
+  enumeration, ξ marginals consistent with γ
 - _initialize_kmeans: returns valid hard assignment, all regimes present
 - _weighted_fit: reduces to OLS when w is uniform; constraints applied
 - _em_run: log_lik history non-decreasing without AB constraint;
@@ -32,12 +32,10 @@ from awesometmc.classes.GSSParams import GSSParams
 from awesometmc.classes.GSSSimulator import GSSSimulator
 from awesometmc.experiments.models_paper import get_params
 from awesometmc.experiments.run_simulations import _params_from_dict
+from awesometmc.filter.gss_smoother import _forward_backward
 from awesometmc.learning.semi_supervised import (
-    _backward,
     _compute_log_emissions,
-    _compute_xi,
     _em_run,
-    _forward,
     _initialize_kmeans,
     _initialize_params_from_R,
     _log_mvn_batch,
@@ -127,25 +125,24 @@ class TestForwardBackward:
         )
         return Z, F, b, SigW, P, pi0, log_emis, log_init
 
-    def test_forward_shapes(self, small_hmm):
-        Z, F, b, SigW, P, pi0, log_emis, log_init = small_hmm
-        log_alpha, log_lik = _forward(log_emis, log_init, np.log(P), np.log(pi0))
-        assert log_alpha.shape == (Z.shape[0], len(F))
-        assert np.isfinite(log_lik)
+    @staticmethod
+    def _fb(log_emis, log_init, P, pi0):
+        lP = np.log(P)
+        return _forward_backward(np.log(pi0) + log_init, lP[None] + log_emis[:, None, :])
 
-    def test_backward_shapes(self, small_hmm):
-        Z, F, b, SigW, P, _, log_emis, _ = small_hmm
-        log_beta = _backward(log_emis, np.log(P))
-        assert log_beta.shape == (Z.shape[0], len(F))
-        # Last row must be zero
-        np.testing.assert_array_equal(log_beta[-1], 0.0)
+    def test_shapes(self, small_hmm):
+        Z, F, b, SigW, P, pi0, log_emis, log_init = small_hmm
+        gamma, xi, log_lik = self._fb(log_emis, log_init, P, pi0)
+        assert gamma.shape == (Z.shape[0], len(F))
+        assert xi.shape == (Z.shape[0] - 1, len(F), len(F))
+        assert np.isfinite(log_lik)
 
     def test_log_lik_brute_force(self, small_hmm):
         """Marginal log-likelihood = log Σ over all R sequences."""
         Z, F, b, SigW, P, pi0, log_emis, log_init = small_hmm
         N, K = Z.shape[0], len(F)
 
-        log_alpha, log_lik = _forward(log_emis, log_init, np.log(P), np.log(pi0))
+        _, _, log_lik = self._fb(log_emis, log_init, P, pi0)
 
         # Brute force enumeration over K^N sequences
         from itertools import product
@@ -162,13 +159,7 @@ class TestForwardBackward:
     def test_gamma_xi_consistency(self, small_hmm):
         """Σ_k ξ_n(j,k) should equal γ_n(j)  (marginalisation)."""
         Z, F, b, SigW, P, pi0, log_emis, log_init = small_hmm
-        log_alpha, log_lik = _forward(log_emis, log_init, np.log(P), np.log(pi0))
-        log_beta = _backward(log_emis, np.log(P))
-        log_gamma = log_alpha + log_beta - log_lik
-        log_xi = _compute_xi(log_alpha, log_beta, log_emis, np.log(P), log_lik)
-
-        gamma = np.exp(log_gamma)
-        xi = np.exp(log_xi)
+        gamma, xi, _ = self._fb(log_emis, log_init, P, pi0)
 
         # Σ_k ξ_n(j, k) = γ_n(j)  for n = 0, …, N-2
         np.testing.assert_allclose(xi.sum(axis=2), gamma[:-1], atol=1e-10)

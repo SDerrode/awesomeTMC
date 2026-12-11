@@ -72,8 +72,8 @@ import sys
 import numpy as np
 from scipy.cluster.vq import kmeans2
 from scipy.linalg import solve_triangular
-from scipy.special import logsumexp
 
+from awesometmc.filter.gss_smoother import _forward_backward
 from awesometmc.learning.supervised import (
     _class_name_from_stem,
     _fit_regime,
@@ -151,66 +151,6 @@ def _compute_log_emissions(
         means = Z_prev @ F_list[k].T + b_list[k].reshape(-1)[None, :]  # (N-1, d)
         log_emis[:, k] = _log_mvn_batch(Z_curr - means, np.zeros(dim_z), SigW_list[k])
     return log_emis
-
-
-def _forward(
-    log_emis: np.ndarray,  # (N-1, K)
-    log_init: np.ndarray,  # (K,)   log p(Z_0 | R_0)
-    log_P: np.ndarray,  # (K, K)
-    log_pi0: np.ndarray,  # (K,)
-) -> tuple[np.ndarray, float]:
-    """
-    Forward recursion in log-domain.
-
-    Returns
-    -------
-    log_alpha : (N, K)
-    log_lik   : float = log p(Z_{0:N})
-    """
-    N = log_emis.shape[0] + 1
-    K = log_pi0.shape[0]
-    log_alpha = np.empty((N, K))
-    log_alpha[0] = log_pi0 + log_init
-    for n in range(1, N):
-        log_alpha[n] = log_emis[n - 1] + logsumexp(log_alpha[n - 1][:, None] + log_P, axis=0)
-    log_lik = float(logsumexp(log_alpha[N - 1]))
-    return log_alpha, log_lik
-
-
-def _backward(
-    log_emis: np.ndarray,  # (N-1, K)
-    log_P: np.ndarray,  # (K, K)
-) -> np.ndarray:
-    """Backward recursion. Returns log_beta (N, K)."""
-    N = log_emis.shape[0] + 1
-    K = log_P.shape[0]
-    log_beta = np.zeros((N, K))
-    for n in range(N - 2, -1, -1):
-        log_beta[n] = logsumexp(log_P + (log_emis[n] + log_beta[n + 1])[None, :], axis=1)
-    return log_beta
-
-
-def _compute_xi(
-    log_alpha: np.ndarray,  # (N, K)
-    log_beta: np.ndarray,  # (N, K)
-    log_emis: np.ndarray,  # (N-1, K)
-    log_P: np.ndarray,  # (K, K)
-    log_lik: float,
-) -> np.ndarray:
-    """
-    Compute ``log_xi[m, j, k] = log p(R_m=j, R_{m+1}=k | Z_{0:N})`` for
-    m = 0, …, N-2.
-
-    Returns array of shape (N-1, K, K).
-    """
-    # (N-1, K, K) sum
-    return (
-        log_alpha[:-1, :, None]
-        + log_P[None, :, :]
-        + log_emis[:, None, :]
-        + log_beta[1:, None, :]
-        - log_lik
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -530,10 +470,9 @@ def _em_run(
 
         # E-step
         log_emis = _compute_log_emissions(Z, F_list, b_list, SigW_list)  # (N-1, K)
-        log_alpha, log_lik = _forward(log_emis, log_init, log_P, log_pi0)
-        log_beta = _backward(log_emis, log_P)
-        log_gamma = log_alpha + log_beta - log_lik
-        log_xi = _compute_xi(log_alpha, log_beta, log_emis, log_P, log_lik)
+        gamma, xi, log_lik = _forward_backward(
+            log_pi0 + log_init, log_P[None, :, :] + log_emis[:, None, :]
+        )  # gamma (N, K), xi (N-1, K, K)
 
         log_lik_history.append(log_lik)
         if verbose:
@@ -547,8 +486,6 @@ def _em_run(
                 break
 
         # M-step
-        gamma = np.exp(log_gamma)  # (N, K)
-        xi = np.exp(log_xi)  # (N-1, K, K)
 
         # P: row-normalised transition counts
         denom = gamma[:-1].sum(axis=0)  # (K,)
@@ -589,7 +526,6 @@ def _em_run(
     # μ_z0(k), Σ_z0(k): regime moments of Z weighted by the final γ_n(k). Set once,
     # after the loop: they enter the likelihood only through the Z_0 term, so
     # refitting them inside the loop is not an M-step and could lower log L.
-    gamma = np.exp(log_gamma)
     for k in range(K):
         w = gamma[:, k]
         denom_k = w.sum()
