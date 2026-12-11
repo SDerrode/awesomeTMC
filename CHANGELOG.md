@@ -17,6 +17,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   {A==MC} (about 1e-15), and the covariance is biased wherever the mean is. Six new tests in
   `tests/test_classical_smoothers.py`.
 
+### Fixed
+- **`ngh_kf` with an explosive regime.** The recursion took its read-out offset from the stationary
+  means, which diverge when a regime is explosive (integrated observations, D = 1): log-likelihood
+  −1.6e6 instead of −325, regime probabilities off by 1. It now uses c_k = bX_k − M_k bY_k from the
+  blocks, and starts from the stated initial law when no stationary law exists; it then matches the
+  GPB2 to 1e-13. Results on stable models are unchanged.
+- **Forbidden transitions.** Filters and smoothers floored log P and log π at log(1e-300), so an
+  outlier could move the posterior to an unreachable regime (left-to-right chain: π = [0, 1],
+  log-likelihood −691 instead of −5003). They now use log 0 = −∞, and the smoother's forward-backward
+  runs in the log domain (about 2.5× slower: 2.2 s at N = 1e5, K = 5).
+- **`apply_AB_constraint` kept no input.** It dropped the gains G, so `--constraint` turned a model
+  with an exogenous input into an autonomous one.
+- **Missing input columns.** `awesometmc-filter` and `GSSFilter.run_csv` filtered a model with p > 0
+  as if the input were zero when the CSV had no `u_*` columns; they now refuse, and `GSSFilter.run`
+  refuses an input for a model without one. The supervised and semi-supervised fits, which have no
+  input term, refuse CSV files with `u_*` columns instead of absorbing the input into the noise.
+- **GUI session files are no longer unpickled.** Sessions were loaded with `allow_pickle=True`, so a
+  crafted `.awesomeTMC` file could run code when opened. The filter mode is now saved as a plain
+  string and sessions are loaded with `allow_pickle=False`; sessions saved by earlier versions still
+  load, without their filter mode.
+
 ## [3.6.0] — 2026-12-04
 
 Command-line tools and documentation site; no change in filtering or smoothing results.
