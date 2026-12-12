@@ -975,92 +975,56 @@ class PredYPanel(QWidget):
         Gamma2 = self._Gamma2[j][k] if has_sig2 else None
 
         self._fig_dens.clf()
-        if self._s == 1:
-            self._plot_1d(mu1, Gamma1, mu2, Gamma2, j, k, y_n)
-        elif self._s == 2:
+        if self._s == 2:
             self._plot_2d(mu1, Gamma1, mu2, Gamma2, j, k, y_n)
         else:
             self._plot_nd(mu1, Gamma1, mu2, Gamma2, j, k, y_n)
         self._canvas_dens.draw_idle()
 
-    def _plot_1d(
-        self,
-        mu1: np.ndarray,
-        Gamma1: np.ndarray,
-        mu2: np.ndarray | None,
-        Gamma2: np.ndarray | None,
-        j: int,
-        k: int,
-        y_n: np.ndarray,
-    ) -> None:
-        c1 = self._COL_SIG1
-        c2 = self._COL_SIG2
-
-        m1 = float(mu1[0, 0])
-        sig1 = float(np.sqrt(max(float(Gamma1[0, 0]), 1e-12)))
-        has2 = mu2 is not None
-
-        # x range: union of ±4.5σ of both signals, expanded to include y_n (A5)
-        x_lo, x_hi = m1 - 4.5 * sig1, m1 + 4.5 * sig1
-        if has2:
-            m2 = float(mu2[0, 0])
-            sig2 = float(np.sqrt(max(float(Gamma2[0, 0]), 1e-12)))
-            x_lo = min(x_lo, m2 - 4.5 * sig2)
-            x_hi = max(x_hi, m2 + 4.5 * sig2)
-        if self._src_traj.isChecked() and self._ys is not None:
-            yn_for_range = float(y_n[0, 0])
-            span = x_hi - x_lo
-            margin = max(0.10 * span, 1e-6)
-            x_lo = min(x_lo, yn_for_range - margin)
-            x_hi = max(x_hi, yn_for_range + margin)
-
-        x = np.linspace(x_lo, x_hi, 600)
-        ax = self._fig_dens.add_subplot(1, 1, 1)
-
-        # ── Signal 1 ────────────────────────────────────────────────────
-        pdf1 = _norm.pdf(x, m1, sig1)
-        (line1,) = ax.plot(x, pdf1, color=c1, linewidth=2.0)
-        env1 = ax.fill_between(x, pdf1, where=(np.abs(x - m1) <= 2 * sig1), color=c1, alpha=0.20)
-        ax.axvline(m1, color=c1, linewidth=1.2, linestyle="--", alpha=0.8)
-
-        # ── Signal 2 ────────────────────────────────────────────────────
-        if has2:
-            pdf2 = _norm.pdf(x, m2, sig2)
-            (line2,) = ax.plot(x, pdf2, color=c2, linewidth=2.0, linestyle="--")
-            env2 = ax.fill_between(
-                x, pdf2, where=(np.abs(x - m2) <= 2 * sig2), color=c2, alpha=0.15
-            )
-            ax.axvline(m2, color=c2, linewidth=1.2, linestyle="--", alpha=0.8)
-
-        # ── y^0 marker ──────────────────────────────────────────────────
-        yn_line = None
-        if self._src_traj.isChecked() and self._ys is not None:
-            yn_val = float(y_n[0, 0])
+    def _draw_marginal(self, ax, i, mu1, Gamma1, mu2, Gamma2, y_n) -> None:
+        """Marginal density of component i of y_{n+1}: signal 1 (and 2 if given),
+        their ±2σ bands, and the observed y_n[i] when a trajectory is shown."""
+        c1, c2 = self._COL_SIG1, self._COL_SIG2
+        m1v = float(mu1[i, 0])
+        s1v = float(np.sqrt(max(float(Gamma1[i, i]), 1e-12)))
+        lo, hi = m1v - 4.5 * s1v, m1v + 4.5 * s1v
+        if mu2 is not None:
+            m2v = float(mu2[i, 0])
+            s2v = float(np.sqrt(max(float(Gamma2[i, i]), 1e-12)))
+            lo = min(lo, m2v - 4.5 * s2v)
+            hi = max(hi, m2v + 4.5 * s2v)
+        yn_val = float(y_n[i, 0]) if self._src_traj.isChecked() and self._ys is not None else None
+        if yn_val is not None:  # expand the range to include y_n, with a margin
+            margin = max(0.10 * (hi - lo), 1e-6)
+            lo = min(lo, yn_val - margin)
+            hi = max(hi, yn_val + margin)
+        x = np.linspace(lo, hi, 400)
+        pdf1 = _norm.pdf(x, m1v, s1v)
+        (ln1,) = ax.plot(x, pdf1, color=c1, linewidth=2.0)
+        ev1 = ax.fill_between(x, pdf1, where=(np.abs(x - m1v) <= 2 * s1v), color=c1, alpha=0.20)
+        ax.axvline(m1v, color=c1, linewidth=1.0, linestyle="--", alpha=0.8)
+        left_h = [ln1]
+        left_l = [rf"$p_1$  $\mu={m1v:.3g}$, $\sigma={s1v:.3g}$"]
+        right_h = [ev1]
+        right_l = [r"$\pm 2\sigma_1$"]
+        if mu2 is not None:
+            pdf2 = _norm.pdf(x, m2v, s2v)
+            (ln2,) = ax.plot(x, pdf2, color=c2, linewidth=2.0, linestyle="--")
+            ev2 = ax.fill_between(x, pdf2, where=(np.abs(x - m2v) <= 2 * s2v), color=c2, alpha=0.15)
+            ax.axvline(m2v, color=c2, linewidth=1.0, linestyle="--", alpha=0.8)
+            left_h += [ln2]
+            left_l += [rf"$p_2$  $\mu={m2v:.3g}$, $\sigma={s2v:.3g}$"]
+            right_h += [ev2]
+            right_l += [r"$\pm 2\sigma_2$"]
+        if yn_val is not None:
             yn_line = ax.axvline(yn_val, color="#333333", linewidth=1.2, linestyle=":", alpha=0.85)
-
-        # ── Légende 2 colonnes (remplissage colonne par colonne) ────────────
-        left_h = [line1]
-        left_l = [rf"$p_1$ CGOMSM2-KF   $\mu_1={m1:.4g}$"]
-        right_h = [env1]
-        right_l = [rf"$\pm 2\sigma_1={sig1:.4g}$"]
-        if has2:
-            left_h += [line2]
-            left_l += [rf"$p_2$ éq. (f)   $\mu_2={m2:.4g}$"]
-            right_h += [env2]
-            right_l += [rf"$\pm 2\sigma_2={sig2:.4g}$"]
-        if yn_line is not None:
             left_h += [yn_line]
-            left_l += [rf"$y^0 = {yn_val:.4g}$"]
-        ax.legend(left_h + right_h, left_l + right_l, fontsize=9, ncol=2)
-
-        ax.set_xlabel(r"$y^0_{n+1}$", fontsize=11)
-        ax.set_ylabel("density", fontsize=10)
+            left_l += [rf"$y^{i}_n={yn_val:.4g}$"]
+        ax.set_xlabel(rf"$y^{i}_{{n+1}}$", fontsize=10)
+        ax.set_ylabel("density", fontsize=9)
+        ax.set_title(rf"Marginal $y^{i}$", fontsize=9)
+        ax.legend(left_h + right_h, left_l + right_l, fontsize=7, ncol=2)
         ax.grid(True, linestyle=":", alpha=0.4)
-        n_lbl = f"  n = {self._n_spin.value()}" if self._src_traj.isChecked() else ""
-        ax.set_title(
-            rf"$p(y_{{n+1}} \mid r_n={j},\; r_{{n+1}}={k},\; y_n)${n_lbl}",
-            fontsize=10,
-        )
 
     def _plot_2d(
         self,
@@ -1091,75 +1055,10 @@ class PredYPanel(QWidget):
         yn_0 = float(y_n[0, 0]) if yn_traj else None
         yn_1 = float(y_n[1, 0]) if yn_traj else None
 
-        def _marginal(ax, dim, m1v, s1v, m2v=None, s2v=None, xlabel="", yn_val=None):
-            lo = m1v - 4.5 * s1v
-            hi = m1v + 4.5 * s1v
-            if m2v is not None:
-                lo = min(lo, m2v - 4.5 * s2v)
-                hi = max(hi, m2v + 4.5 * s2v)
-            if yn_val is not None:
-                # A4 fix: capture span BEFORE modifying lo, then expand symmetrically
-                span = hi - lo
-                margin = max(0.10 * span, 1e-6)
-                lo = min(lo, yn_val - margin)
-                hi = max(hi, yn_val + margin)
-            x = np.linspace(lo, hi, 400)
-            pdf1 = _norm.pdf(x, m1v, s1v)
-            (ln1,) = ax.plot(x, pdf1, color=c1, linewidth=2.0)
-            ev1 = ax.fill_between(x, pdf1, where=(np.abs(x - m1v) <= 2 * s1v), color=c1, alpha=0.20)
-            ax.axvline(m1v, color=c1, linewidth=1.0, linestyle="--", alpha=0.8)
-            left_h = [ln1]
-            left_l = [rf"$p_1$  $\mu={m1v:.3g}$, $\sigma={s1v:.3g}$"]
-            right_h = [ev1]
-            right_l = [r"$\pm 2\sigma_1$"]
-            if m2v is not None:
-                pdf2 = _norm.pdf(x, m2v, s2v)
-                (ln2,) = ax.plot(x, pdf2, color=c2, linewidth=2.0, linestyle="--")
-                ev2 = ax.fill_between(
-                    x, pdf2, where=(np.abs(x - m2v) <= 2 * s2v), color=c2, alpha=0.15
-                )
-                ax.axvline(m2v, color=c2, linewidth=1.0, linestyle="--", alpha=0.8)
-                left_h += [ln2]
-                left_l += [rf"$p_2$  $\mu={m2v:.3g}$, $\sigma={s2v:.3g}$"]
-                right_h += [ev2]
-                right_l += [r"$\pm 2\sigma_2$"]
-            # ── Observation y_n[dim] (barre noire pointillée) ─────────────
-            if yn_val is not None:
-                yn_line = ax.axvline(
-                    yn_val, color="#333333", linewidth=1.2, linestyle=":", alpha=0.85
-                )
-                left_h += [yn_line]
-                left_l += [rf"$y^{dim}_n={yn_val:.4g}$"]
-            ax.set_xlabel(xlabel, fontsize=10)
-            ax.set_ylabel("density", fontsize=9)
-            ax.legend(left_h + right_h, left_l + right_l, fontsize=7, ncol=2)
-            ax.grid(True, linestyle=":", alpha=0.4)
-
-        ax0 = self._fig_dens.add_subplot(1, 3, 1)
-        _marginal(
-            ax0,
-            0,
-            m1_0,
-            s1_0,
-            m2_0 if has2 else None,
-            s2_0 if has2 else None,
-            xlabel=r"$y^0_{n+1}$",
-            yn_val=yn_0,
-        )
-        ax0.set_title(r"Marginal $y^0$", fontsize=9)
-
-        ax1 = self._fig_dens.add_subplot(1, 3, 2)
-        _marginal(
-            ax1,
-            1,
-            m1_1,
-            s1_1,
-            m2_1 if has2 else None,
-            s2_1 if has2 else None,
-            xlabel=r"$y^1_{n+1}$",
-            yn_val=yn_1,
-        )
-        ax1.set_title(r"Marginal $y^1$", fontsize=9)
+        for i in range(2):
+            self._draw_marginal(
+                self._fig_dens.add_subplot(1, 3, i + 1), i, mu1, Gamma1, mu2, Gamma2, y_n
+            )
 
         ax2 = self._fig_dens.add_subplot(1, 3, 3)
         # Signal 1 — contours bleus
@@ -1234,65 +1133,17 @@ class PredYPanel(QWidget):
         k: int,
         y_n: np.ndarray,
     ) -> None:
-        c1 = self._COL_SIG1
-        c2 = self._COL_SIG2
-        has2 = mu2 is not None
-        yn_traj = self._src_traj.isChecked() and self._ys is not None
         s = self._s
         ncols = min(s, 3)
         nrows = (s + ncols - 1) // ncols
         for i in range(s):
-            ax = self._fig_dens.add_subplot(nrows, ncols, i + 1)
-            m1v = float(mu1[i, 0])
-            s1v = float(np.sqrt(max(float(Gamma1[i, i]), 1e-12)))
-            lo, hi = m1v - 4.5 * s1v, m1v + 4.5 * s1v
-            if has2:
-                m2v = float(mu2[i, 0])
-                s2v = float(np.sqrt(max(float(Gamma2[i, i]), 1e-12)))
-                lo = min(lo, m2v - 4.5 * s2v)
-                hi = max(hi, m2v + 4.5 * s2v)
-            yn_val_i = float(y_n[i, 0]) if yn_traj else None
-            # A5 fix: expand range to include y_n with margin
-            if yn_val_i is not None:
-                span = hi - lo
-                margin = max(0.10 * span, 1e-6)
-                lo = min(lo, yn_val_i - margin)
-                hi = max(hi, yn_val_i + margin)
-            x = np.linspace(lo, hi, 400)
-            pdf1 = _norm.pdf(x, m1v, s1v)
-            (ln1,) = ax.plot(x, pdf1, color=c1, linewidth=2.0)
-            ev1 = ax.fill_between(x, pdf1, where=(np.abs(x - m1v) <= 2 * s1v), color=c1, alpha=0.20)
-            ax.axvline(m1v, color=c1, linewidth=1.0, linestyle="--", alpha=0.8)
-            left_h = [ln1]
-            left_l = [rf"$p_1$  $\mu={m1v:.3g}$, $\sigma={s1v:.3g}$"]
-            right_h = [ev1]
-            right_l = [r"$\pm 2\sigma_1$"]
-            if has2:
-                pdf2 = _norm.pdf(x, m2v, s2v)
-                (ln2,) = ax.plot(x, pdf2, color=c2, linewidth=2.0, linestyle="--")
-                ev2 = ax.fill_between(
-                    x, pdf2, where=(np.abs(x - m2v) <= 2 * s2v), color=c2, alpha=0.15
-                )
-                ax.axvline(m2v, color=c2, linewidth=1.0, linestyle="--", alpha=0.8)
-                left_h += [ln2]
-                left_l += [rf"$p_2$  $\mu={m2v:.3g}$, $\sigma={s2v:.3g}$"]
-                right_h += [ev2]
-                right_l += [r"$\pm 2\sigma_2$"]
-            # ── Observed y_n[i] (black dotted vertical line) ─────────────
-            if yn_val_i is not None:
-                yn_line = ax.axvline(
-                    yn_val_i, color="#333333", linewidth=1.2, linestyle=":", alpha=0.85
-                )
-                left_h += [yn_line]
-                left_l += [rf"$y^{i}_n={yn_val_i:.4g}$"]
-            ax.set_xlabel(rf"$y^{i}_{{n+1}}$", fontsize=10)
-            ax.set_ylabel("density", fontsize=9)
-            ax.set_title(rf"Marginal $y^{i}$", fontsize=9)
-            ax.legend(left_h + right_h, left_l + right_l, fontsize=7, ncol=2)
-            ax.grid(True, linestyle=":", alpha=0.4)
+            self._draw_marginal(
+                self._fig_dens.add_subplot(nrows, ncols, i + 1), i, mu1, Gamma1, mu2, Gamma2, y_n
+            )
         n_lbl = f"  n = {self._n_spin.value()}" if self._src_traj.isChecked() else ""
         self._fig_dens.suptitle(
-            rf"$p(y_{{n+1}} \mid r_n={j},\; r_{{n+1}}={k},\; y_n)${n_lbl}  [marginales]",
+            rf"$p(y_{{n+1}} \mid r_n={j},\; r_{{n+1}}={k},\; y_n)${n_lbl}"
+            + ("  [marginals]" if s > 1 else ""),
             fontsize=10,
         )
 

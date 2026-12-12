@@ -450,3 +450,26 @@ class TestAuditGuiFixes15to19:
         win._apply_innovation_diagnostics(x)
         assert "invalid" in win._innov_lb_badges[0].text()  # was "autocor."
         assert "invalid" in win._innov_jb_badges[0].text()
+
+
+def test_density_tab_draws_every_observation_dimension(qtbot):
+    """One marginal panel per component (s = 1, 3) plus the joint panel at s = 2."""
+    from awesometmc.gui.plot_panel import PredYPanel
+
+    rng = np.random.default_rng(0)
+    for s, n_axes in ((1, 1), (2, 3), (3, 3)):
+        K, eye = 2, np.eye(s)
+        w = PredYPanel(K, 1, s)
+        qtbot.addWidget(w)
+        col = lambda: rng.normal(size=(s, 1))  # noqa: E731
+        w.set_data(
+            [[col() for _ in range(K)] for _ in range(K)],
+            [[0.3 * eye] * K] * K,
+            [[0.5 * eye] * K] * K,
+            [col() for _ in range(K)],
+            rng.normal(size=(50, s)),
+            M_simple=[[0.2 * eye] * K] * K,
+            Gamma2=[[0.6 * eye] * K] * K,
+            b_Y=[col() for _ in range(K)],
+        )
+        assert len(w._fig_dens.axes) == n_axes

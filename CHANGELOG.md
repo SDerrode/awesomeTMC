@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **GUI, density tab**: the three plotting functions (s = 1, s = 2, s > 2) share one marginal-panel
+  method; at s = 1 the legend now uses the same "μ, σ" format as the other cases.
+- **`make_vehicle_consigne_fig`**: the train / held-out split is named (`N_TRAIN, N_TEST = 80, 30`)
+  and an incomplete download cache now fails with a clear message. Results are unchanged.
+
 ## [4.1.0] — 2026-12-11
 
 Second audit pass. **Breaking for experiment scripts only:** the §6 pipeline of an earlier draft
