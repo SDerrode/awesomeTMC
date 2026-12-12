@@ -98,6 +98,10 @@ def _rmse(y, yh):
 # read-out is "biased" there if its mean signed residual exceeds BIAS_THR deg/s.
 LOW_KMH, LOW_MIN_SAMPLES, BIAS_THR = 5.0, 50, 1.0
 
+# Train / held-out split over the sorted file list (135 files in the Figshare archive):
+# the first N_TRAIN files train, the next N_TEST are held out, the rest are unused.
+N_TRAIN, N_TEST = 80, 30
+
 
 def _low_speed_bias(files, bC, bF):
     """Per-file near-standstill bias of the plain read-out, and of the speed-aware one.
@@ -143,8 +147,14 @@ def main() -> dict:
     import matplotlib.pyplot as plt
 
     files = _ensure_data()
-    ytr, atr, str_tr, vtr = _load(files[:80])
-    yte, ate, str_te, vte = _load(files[80:110])
+    if len(files) < N_TRAIN + N_TEST:
+        raise RuntimeError(
+            f"{len(files)} parquet files under {CACHE}, the split needs {N_TRAIN + N_TEST}: "
+            "delete the folder to download the archive again"
+        )
+    train, held_out = files[:N_TRAIN], files[N_TRAIN : N_TRAIN + N_TEST]
+    ytr, atr, str_tr, vtr = _load(train)
+    yte, ate, str_te, vte = _load(held_out)
 
     # regime = speed band (tertiles of the TRAIN speed), identifiable from observed speed
     qs = np.quantile(vtr, [0, 1 / 3, 2 / 3, 1.0])
@@ -222,7 +232,7 @@ def main() -> dict:
     g_sw = 100 * (1 - rmse["E_steerregime_consigne"] / rmse["C_blind_consigne"])
     g_all = 100 * (1 - rmse["E_steerregime_consigne"] / rmse["D_blind_inputblind"])
     print(f"  gains: consigne {g_cons:.0f}%  +switching {g_sw:.0f}%  total {g_all:.0f}%")
-    lsb = _low_speed_bias(files[80:110], bC, bF)
+    lsb = _low_speed_bias(held_out, bC, bF)
     print(
         f"  low-speed bias (<{LOW_KMH:g} km/h): {lsb['n_with_low_speed']}/{lsb['n_heldout']} held-out "
         f"files exercise it; plain read-out biased (>{BIAS_THR:g} deg/s) on {lsb['n_biased_plain']} "
