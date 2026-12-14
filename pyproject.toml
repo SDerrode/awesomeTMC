@@ -56,7 +56,7 @@ dev = [
     "pytest-cov",
     "pytest-qt>=4.4",
     "mypy>=1.10",
-    "ruff==0.15.12",  # same pin as the CI lint job (a newer ruff also formats Markdown)
+    "ruff==0.17.7",  # same pin as the CI lint job (a newer ruff also formats Markdown)
 ]
 docs = [
     # The documentation site: MkDocs + Material + mkdocstrings, built with
