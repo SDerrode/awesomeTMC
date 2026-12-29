@@ -28,4 +28,6 @@ jobs:
           pip install -e ".[dev,gui,paper]"
 
       - name: Run pip-audit
-        run: pip-audit --strict
+        # CVE-2026-137940: Pillow ImageMath crash, no fixed release yet; we never call ImageMath.
+        # Remove once a fixed Pillow is out.
+        run: pip-audit --strict --ignore-vuln CVE-2026-137940
