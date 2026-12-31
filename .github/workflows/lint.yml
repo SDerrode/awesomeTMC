@@ -25,8 +25,8 @@ jobs:
       - name: Install ruff
         # Pinned so `ruff format --check` stays reproducible across runs
         # (a newer ruff can change formatting and break the check spuriously).
-        # Keep in step with the `dev` extra in pyproject.toml.
-        run: pip install ruff==0.15.12
+        # The version is read from the `dev` extra in pyproject.toml, which Dependabot updates.
+        run: pip install "$(grep -oE 'ruff==[0-9.]+' pyproject.toml)"
 
       - name: Lint (ruff check)
         run: ruff check .
