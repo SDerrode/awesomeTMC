@@ -70,9 +70,8 @@ class FMatrix:
         C_list: list[np.ndarray],
         D_list: list[np.ndarray],
     ) -> None:
-        if __debug__:
-            self._validate_dims(K, q, s)
-            self._validate_blocks(K, q, s, A_list, B_list, C_list, D_list)
+        self._validate_dims(K, q, s)
+        self._validate_blocks(K, q, s, A_list, B_list, C_list, D_list)
 
         self._K = int(K)
         self._q = int(q)
@@ -122,6 +121,8 @@ class FMatrix:
                 arr = np.asarray(arr)
                 if arr.shape != shape:
                     raise ParamError(f"{name}[{k}] must have shape {shape}, got {arr.shape}.")
+                if not np.all(np.isfinite(np.asarray(arr, dtype=float))):
+                    raise ParamError(f"{name}[{k}] is not finite.")
 
     # ------------------------------------------------------------------
     # Public interface

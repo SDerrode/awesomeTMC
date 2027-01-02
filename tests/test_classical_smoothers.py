@@ -140,7 +140,7 @@ def test_k2_embedding_transports_the_filter_not_the_smoother():
     ys = _record(p)
     Ex_f, _, _ = exact_mixture_filter(p, ys)
     zs2, _, al2, _ = imm_pair_bank(p2, ys)
-    assert _rel(np.einsum("nk,nkq->nq", al2, zs2[:, :, : p.q, 0]), Ex_f) < TOL
+    assert _rel(np.einsum("nk,nkq->nq", np.exp(al2), zs2[:, :, : p.q, 0]), Ex_f) < TOL
     Ex_s, _, gam = exact_path_smoother(p, ys)
     Ex_s2, _, gam2 = exact_path_smoother(p2, ys)
     assert _rel(gam2.reshape(-1, p.K, p.K).sum(axis=1), gam) < TOL

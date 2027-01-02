@@ -6,7 +6,7 @@ Build exogenous-input ("consigne") sequences u_{1:N} of shape (N, p) for the
 GSS simulator, filter, CLI and GUI — so the generator logic lives in one place.
 
 A spec is one of:
-  * an ndarray / list already shaped (N, p) — validated and returned as float;
+  * an ndarray / list already shaped (N, p), or (N,) if p = 1 — returned as float;
   * a (p,) vector — broadcast to a constant (N, p);
   * a path to an existing CSV file with p columns and >= N rows (first N used;
     a header row is skipped automatically if present);
@@ -17,8 +17,8 @@ A spec is one of:
         'gaussian' | 'gaussian(std)'   i.i.d. N(0, std^2), std default 1
         'step'  | 'step(n0)'        0, then amplitude 1 from index n0 (def N//2)
         'ramp'  | 'ramp(slope)'     slope * n / N            (slope default 1)
-        'sin'   | 'sin(period)'     sin(2*pi*n / period)     (period default N/4)
-        'square'| 'square(period)'  +/-1 square wave         (period default N/4)
+        'sin'   | 'sin(period)'     sin(2*pi*n / period)     (period default N/4, at least 4)
+        'square'| 'square(period)'  +1 then -1, half a period each (period default as 'sin')
 
 For the scalar generators the 1-D waveform is broadcast to all p channels.
 """
@@ -63,11 +63,11 @@ def _waveform(name: str, args: list[float], N: int, rng: np.random.Generator) ->
         slope = args[0] if args else 1.0
         return slope * n / max(N, 1)
     if name == "sin":
-        period = args[0] if args else max(N / 4.0, 1.0)
+        period = args[0] if args else max(N / 4.0, 4.0)  # below 4 points, sin is ~0
         return np.sin(2.0 * np.pi * n / period)
     if name == "square":
-        period = args[0] if args else max(N / 4.0, 1.0)
-        return np.sign(np.sin(2.0 * np.pi * n / period))
+        period = args[0] if args else max(N / 4.0, 4.0)
+        return np.where(n % period < period / 2.0, 1.0, -1.0)
     raise ValueError(
         f"Unknown input generator {name!r}. Known: {', '.join(INPUT_GENERATORS)}, "
         f"const(...), or a CSV path."
@@ -127,8 +127,8 @@ def make_input(spec, N: int, p: int, *, seed: int | None = None) -> np.ndarray:
             return arr
         if arr.shape == (p,):
             return np.tile(arr.reshape(1, p), (N, 1))
-        if arr.size == N * p:
-            return arr.reshape(N, p)
+        if p == 1 and arr.shape == (N,):
+            return arr.reshape(N, 1)
         raise ValueError(f"Input array has shape {arr.shape}, expected (N, p)=({N}, {p}) or (p,).")
 
     # A CSV path?

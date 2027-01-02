@@ -47,7 +47,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from awesometmc.filter.gss_filter import _log0, _sym_stack
+from awesometmc.filter.gss_filter import _collapse_log, _log0, _sym_stack
 
 __all__ = [
     "exact_mixture_filter",
@@ -370,32 +370,33 @@ def _bank_setup(params, ys, us):
         G = np.array([params.G(k) for k in range(K)])  # (K, dim, p)
         drift[1:] += np.einsum("kap,np->nka", G, us[:-1])[..., None]
     zs, Ps = np.zeros((N, K, dim, 1)), np.zeros((N, K, dim, dim))
-    alpha = np.zeros((N, K))
+    lalpha = np.zeros((N, K))
     zs[0], Ps[0], ll = _kalman_exact_y_update_batch(
         np.array(mu0), np.array(Sig0), ys[0].reshape(s, 1), H
     )
     la = _log0(pi0) + ll
     loglik = _logsumexp(la)
-    alpha[0] = np.exp(la - loglik)
-    return np.array(F), np.array(SW), drift, H, ys, zs, Ps, alpha, loglik
+    lalpha[0] = la - loglik
+    return np.array(F), np.array(SW), drift, H, ys, zs, Ps, lalpha, loglik
 
 
 def imm_bank(params, ys, us=None):
     """Pairwise IMM forward pass keeping the per-regime pair summaries.
 
-    Returns ``(zs (N,K,dim,1), Ps (N,K,dim,dim), alpha (N,K), log_lik)``: the
+    Returns ``(zs (N,K,dim,1), Ps (N,K,dim,dim), log_alpha (N,K), log_lik)``: the
     mean and covariance of Z_n given (r_n = k, y_{1:n}) as the IMM carries them,
-    and the mode probabilities. A regime that cannot be reached (predicted
+    and the log of the mode probabilities (in linear, a regime ruled out by an
+    outlier would be lost for good). A regime that cannot be reached (predicted
     probability 0) keeps its previous summary, with probability 0.
     """
-    F, SW, drift, H, ys, zs, Ps, alpha, loglik = _bank_setup(params, ys, us)
-    P = params.P
-    N, K = alpha.shape
+    F, SW, drift, H, ys, zs, Ps, lalpha, loglik = _bank_setup(params, ys, us)
+    log_P = _log0(params.P)
+    N, K = lalpha.shape
     s = ys.shape[1]
     for n in range(1, N):
-        cbar = P.T @ alpha[n - 1]  # predicted mode probabilities
-        live = cbar > 0.0
-        W = alpha[n - 1][:, None] * P / np.where(live, cbar, 1.0)  # mixing weights (j, k)
+        # log of the predicted mode probabilities, mixing weights (j, k)
+        lcbar, W = _collapse_log(lalpha[n - 1][:, None] + log_P)
+        live = lcbar > -np.inf
         z0 = np.einsum("jk,jab->kab", W, zs[n - 1])
         d = zs[n - 1][:, None] - z0[None]
         P0 = _sym_stack(np.einsum("jk,jkab->kab", W, Ps[n - 1][:, None] + d @ d.swapaxes(-1, -2)))
@@ -403,24 +404,23 @@ def imm_bank(params, ys, us=None):
         z, Pc, ll = _kalman_exact_y_update_batch(F @ z0 + drift[n], P_pred, ys[n].reshape(s, 1), H)
         zs[n] = np.where(live[:, None, None], z, zs[n - 1])
         Ps[n] = np.where(live[:, None, None], Pc, Ps[n - 1])
-        with np.errstate(divide="ignore"):
-            la = np.log(cbar) + ll
+        la = lcbar + ll
         lse = _logsumexp(la)
         loglik += lse
-        alpha[n] = np.exp(la - lse)
-    return zs, Ps, alpha, loglik
+        lalpha[n] = la - lse
+    return zs, Ps, lalpha, loglik
 
 
 def gpb2_bank(params, ys, us=None):
     """GPB2 forward pass keeping the per-regime merged pair summaries.
 
-    Returns ``(zs (N,K,dim,1), Ps (N,K,dim,dim), alpha (N,K), log_A (N-1,K,K),
+    Returns ``(zs (N,K,dim,1), Ps (N,K,dim,dim), log_alpha (N,K), log_A (N-1,K,K),
     log_lik)`` with ``log_A[n-1, j, k] = log(p_jk Λ_n^{jk})``, the log-likelihood of
     y_n for the regime pair (j, k), used by the backward kernels of the smoothers.
     """
-    F, SW, drift, H, ys, zs, Ps, alpha, loglik = _bank_setup(params, ys, us)
-    P = params.P
-    N, K = alpha.shape
+    F, SW, drift, H, ys, zs, Ps, lalpha, loglik = _bank_setup(params, ys, us)
+    log_P = _log0(params.P)
+    N, K = lalpha.shape
     dim, s = zs.shape[2], ys.shape[1]
     log_A = np.zeros((N - 1, K, K))
     Ft = F.swapaxes(-1, -2)
@@ -432,28 +432,25 @@ def gpb2_bank(params, ys, us=None):
             z_pred.reshape(K * K, dim, 1), P_pred.reshape(K * K, dim, dim), ys[n].reshape(s, 1), H
         )
         z, Pc, ll = z.reshape(K, K, dim, 1), Pc.reshape(K, K, dim, dim), ll.reshape(K, K)
-        with np.errstate(divide="ignore"):
-            log_A[n - 1] = np.log(P) + ll
-            logw = np.log(alpha[n - 1])[:, None] + log_A[n - 1]
-        lse = _logsumexp(logw.ravel())
+        log_A[n - 1] = log_P + ll
+        la, wn = _collapse_log(lalpha[n - 1][:, None] + log_A[n - 1])
+        lse = _logsumexp(la)
         loglik += lse
-        w = np.exp(logw - lse)
-        alpha[n] = w.sum(axis=0)  # collapsed current-mode probabilities
-        sk = alpha[n]
-        wn = np.where(sk > 1e-300, w / np.where(sk > 1e-300, sk, 1.0), 1.0 / K)
+        lalpha[n] = la - lse  # collapsed current-mode probabilities
         zs[n] = np.einsum("jk,jkab->kab", wn, z)
         d = z - zs[n][None]
         Ps[n] = _sym_stack(np.einsum("jk,jkab->kab", wn, Pc + d @ d.swapaxes(-1, -2)))
-    return zs, Ps, alpha, log_A, loglik
+    return zs, Ps, lalpha, log_A, loglik
 
 
-def _bank_moments(zs, Ps, alpha, q):
+def _bank_moments(zs, Ps, log_alpha, q):
     """(E_x (N,q), Var_x (N,q,q), pi (N,K)) of the per-regime Gaussian mixtures."""
+    alpha = np.exp(log_alpha)
     N, K = alpha.shape
     E_x, Var_x = np.zeros((N, q)), np.zeros((N, q, q))
     for n in range(N):
         E_x[n], Var_x[n], _ = _moments_from_mix(alpha[n], zs[n], Ps[n], range(K), q, K)
-    return E_x, Var_x, alpha.copy()
+    return E_x, Var_x, alpha
 
 
 def imm_filter(params, ys, us=None):
@@ -466,8 +463,8 @@ def imm_filter(params, ys, us=None):
 
     Returns ``(E_x (N,q), Var_x (N,q,q), pi (N,K), log_lik)``.
     """
-    zs, Ps, alpha, loglik = imm_bank(params, ys, us)
-    return (*_bank_moments(zs, Ps, alpha, params.q), loglik)
+    zs, Ps, lalpha, loglik = imm_bank(params, ys, us)
+    return (*_bank_moments(zs, Ps, lalpha, params.q), loglik)
 
 
 def gpb2_filter(params, ys, us=None):
@@ -480,8 +477,8 @@ def gpb2_filter(params, ys, us=None):
 
     Returns ``(E_x (N,q), Var_x (N,q,q), pi (N,K), log_lik)``.
     """
-    zs, Ps, alpha, _, loglik = gpb2_bank(params, ys, us)
-    return (*_bank_moments(zs, Ps, alpha, params.q), loglik)
+    zs, Ps, lalpha, _, loglik = gpb2_bank(params, ys, us)
+    return (*_bank_moments(zs, Ps, lalpha, params.q), loglik)
 
 
 def rbpf_filter(params, ys, n_particles=1000, seed=0, resample_threshold=0.5, us=None):

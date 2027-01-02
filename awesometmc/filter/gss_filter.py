@@ -552,12 +552,15 @@ class GSSFilter:
         self._n: int = 0
         self._initialized: bool = False
 
+        # Regime posterior, kept in log too: a regime of probability exp(-1000) is 0 in
+        # linear, and could never come back if the chain does not lead to it again.
+        self._log_P = _log0(np.asarray(self._p.P, dtype=float))
         if self._mode == "ngh_kf":
             # Posterior regime weights start at the stationary distribution π_∞
             # (computed by _precompute_stationary(), called during __init__).
-            self._pi: np.ndarray = self._pi_inf.copy()
+            self._set_pi(_log0(self._pi_inf))
         else:  # "gpb2" / "cgo": start from the model's stated initial law
-            self._pi = self._pi_start.copy()
+            self._set_pi(_log0(self._pi_start))
             # "cgo": per-regime mean (K, q) and covariance (K, q, q) of X_n.
             self._m_x: np.ndarray | None = None
             self._V_x: np.ndarray | None = None
@@ -566,6 +569,24 @@ class GSSFilter:
             self._Pc: list[np.ndarray] = []
             # Observation pending in the current step, read by _kalman_y_update.
             self._y_now: np.ndarray | None = None
+
+    def _set_pi(self, log_w: np.ndarray) -> float:
+        """Store the regime posterior exp(log_w) normalised; return log Σ exp(log_w)."""
+        lse = float(logsumexp(log_w))
+        self._log_pi = log_w - lse
+        pi = np.exp(self._log_pi)
+        self._pi: np.ndarray = pi / pi.sum()
+        return lse
+
+    def _ignored_observation(self) -> float:
+        """Warn that y_n is so far off that no regime gives it a positive floating
+        likelihood; the caller then predicts without it. Returns its log-likelihood."""
+        logger.warning(
+            "Filter step %d: observation out of range for every regime; it is ignored "
+            "(treated as missing).",
+            self._n,
+        )
+        return -np.inf
 
     def reset(self) -> None:
         """Reset the filter to n = 0 (call before re-processing a sequence)."""
@@ -600,6 +621,7 @@ class GSSFilter:
         """
         y = np.asarray(y, dtype=float).reshape(-1, 1)  # (s, 1)
         u = self._reshape_u(u)  # (p, 1) or None
+        self._y_used = y  # replaced by its prediction if mode "cgo" ignores y
 
         if self._mode == "ngh_kf":
             init_fn = self._init_step_ngh_kf if self._stationary_ok else self._init_step_gpb2
@@ -619,7 +641,7 @@ class GSSFilter:
         else:
             result = step_fn(y)
 
-        self._y_prev = y
+        self._y_prev = self._y_used
         self._u_prev2 = self._u_prev  # u_{n-2} for the next step
         self._u_prev = u
         self._n += 1
@@ -671,23 +693,14 @@ class GSSFilter:
             E_x_r.append(e_x)
             Var_x_r.append(var_x)
 
-        # Incremental log-likelihood
-        log_lik = float(logsumexp(log_w)) if np.isfinite(log_w).any() else -np.inf
-
-        # Posterior weights π_1
-        log_max = log_w.max()
-        if not np.isfinite(log_max):
-            pi1 = self._pi_inf.copy()
-            logger.warning("Filter init: log-weights all -inf; falling back to π_∞.")
+        # Incremental log-likelihood and posterior weights π_1
+        if np.isfinite(log_w.max()):
+            log_lik = self._set_pi(log_w)
         else:
-            log_w -= log_max
-            pi1 = np.exp(log_w)
-            s_pi = pi1.sum()
-            if not np.isfinite(s_pi) or s_pi <= 0.0:
-                pi1 = self._pi_inf.copy()
-                logger.warning("Filter init: invalid posterior sum; falling back to π_∞.")
-            else:
-                pi1 /= s_pi
+            log_lik = -np.inf
+            self._set_pi(_log0(self._pi_inf))
+            logger.warning("Filter init: log-weights all -inf; falling back to π_∞.")
+        pi1 = self._pi
 
         # Marginal filtered estimates
         E_x, E_xx, V = _mix(pi1, E_x_r, Var_x_r, K)
@@ -696,7 +709,6 @@ class GSSFilter:
         y_pred = sum(self._pi_inf[r] * self._mu_Y[r] for r in range(K))
         innov = y1 - y_pred
 
-        self._pi = pi1
         return FilterResult(
             n=self._n, E_x=E_x, E_xx=E_xx, pi=pi1, innovation=innov, log_lik=log_lik, var_x=V
         )
@@ -723,7 +735,7 @@ class GSSFilter:
         # ---- Step (II): mode-probability update ---------------------------
         # Joint p(r_n=j, r_{n+1}=k | y_{1:n}) = π_n(j) · P(j, k)
         joint = self._pi[:, None] * p.P  # (K, K)
-        marg_rnp1 = joint.sum(axis=0)  # (K,)
+        log_joint = self._log_pi[:, None] + self._log_P
 
         # Pair-conditional likelihoods Λ(j, k) using *constant* moments
         log_alpha = np.full(K, -np.inf)
@@ -735,18 +747,17 @@ class GSSFilter:
             C_k = p.f_matrix.C(k) if has_u2 else None  # (s, q)
             log_terms: list[float] = []
             for j in range(K):
-                w = joint[j, k]
-                if w < 1e-300:
+                if log_joint[j, k] == -np.inf:
                     continue
                 # Pair-conditional predictive mean (eq. y_pred_jk)
                 mean_jk = self._mu_Y_jk[j][k] + self._M_t[j][k] @ y_prev
                 if has_u:
                     mean_jk = mean_jk + dY_k  # G^Y_k u_{n-1}
-                    if has_u2:
-                        mean_jk = mean_jk + C_k @ Nu2[j]  # C_k N_j u_{n-2}
+                if has_u2:
+                    mean_jk = mean_jk + C_k @ Nu2[j]  # C_k N_j u_{n-2}
 
                 # Accumulate marginal predicted observation
-                y_pred_acc += w * mean_jk
+                y_pred_acc += joint[j, k] * mean_jk
 
                 # Fast log N(y_new; mean_jk, Γ(j,k)) using the pre-factorised
                 # Γ(j,k) (identical to multivariate_normal.logpdf, no per-step
@@ -756,34 +767,22 @@ class GSSFilter:
                     self._Gamma_prec[j][k],
                     self._Gamma_lognorm[j][k],
                 )
-                log_terms.append(np.log(w) + log_lik_c)
+                log_terms.append(log_joint[j, k] + log_lik_c)
 
             if log_terms:
                 log_alpha[k] = float(logsumexp(log_terms))
 
-        # Incremental log-likelihood log p(y_{n+1} | y_{1:n})
-        log_lik = float(logsumexp(log_alpha)) if np.isfinite(log_alpha).any() else -np.inf
-
-        # Normalise to π_{n+1}
-        log_max = log_alpha.max()
-        if not np.isfinite(log_max):
-            pi_np1 = marg_rnp1.copy()
+        # Incremental log-likelihood log p(y_{n+1} | y_{1:n}), and π_{n+1}
+        if np.isfinite(log_alpha.max()):
+            log_lik = self._set_pi(log_alpha)
+        else:
+            log_lik = -np.inf
+            self._set_pi(logsumexp(log_joint, axis=0))
             logger.warning(
                 "Filter step %d: log_alpha all -inf; falling back to marginal p(r_{n+1}|y_{1:n}).",
                 self._n,
             )
-        else:
-            log_alpha -= log_max
-            pi_np1 = np.exp(log_alpha)
-            s_pi = pi_np1.sum()
-            if not np.isfinite(s_pi) or s_pi <= 0.0:
-                pi_np1 = marg_rnp1.copy()
-                logger.warning(
-                    "Filter step %d: invalid posterior sum; falling back to marg_rnp1.",
-                    self._n,
-                )
-            else:
-                pi_np1 /= s_pi
+        pi_np1 = self._pi
 
         # ---- Step (III): mode-conditional Kalman update --------------------
         # Uses ONLY single-regime stationary moments. Per-regime posterior
@@ -800,9 +799,6 @@ class GSSFilter:
         # ---- Step (IV): combination ---------------------------------------
         E_x, E_xx, V = _mix(pi_np1, E_x_r, Var_x_r, K)
         innov = y_new - y_pred_acc
-
-        # ---- Update dynamic state -----------------------------------------
-        self._pi = pi_np1
 
         return FilterResult(
             n=self._n, E_x=E_x, E_xx=E_xx, pi=pi_np1, innovation=innov, log_lik=log_lik, var_x=V
@@ -897,9 +893,12 @@ class GSSFilter:
             Pc.append(Pk)
             ll[k] = lk
         log_w = _log0(self._pi_start) + ll
-        lse = float(logsumexp(log_w))
+        if log_w.max() == -np.inf:  # keep the initial law
+            lse = self._ignored_observation()
+            z, Pc = list(self._mu_z0), list(self._Sigma_z0)
+        else:
+            lse = self._set_pi(log_w)
         self._z, self._Pc = z, Pc
-        self._pi = np.exp(log_w - lse)
         y_pred = sum(self._pi_start[k] * (self._H_obs @ self._mu_z0[k]) for k in range(K))
         return self._gpb2_result(lse, y1 - y_pred)
 
@@ -938,16 +937,17 @@ class GSSFilter:
                         z_pred[j, k], P_pred[j, k]
                     )
 
-        log_w = _log0(self._pi)[:, None] + _log0(p.P) + lk
+        log_prior = self._log_pi[:, None] + self._log_P
+        log_w = log_prior + lk
         y_pred = np.einsum("jk,jkab->ab", self._pi[:, None] * p.P, z_pred[..., q:, :])
+        ignored = log_w.max() == -np.inf
+        if ignored:
+            log_w, z_post, P_post = log_prior, z_pred, P_pred
 
-        log_lik = float(logsumexp(log_w.ravel()))
-        w = np.exp(log_w - log_w.max())
-        w /= w.sum()
-        self._pi = w.sum(axis=0)  # collapsed current-mode probabilities
-
-        sk = w.sum(axis=0)
-        wn = np.where(sk > 1e-300, w / np.where(sk > 1e-300, sk, 1.0), 1.0 / K)
+        log_col, wn = _collapse_log(log_w)
+        log_lik = self._set_pi(log_col)  # collapsed current-mode probabilities
+        if ignored:
+            log_lik = self._ignored_observation()
         z_bar = np.einsum("jk,jkab->kab", wn, z_post)
         d = z_post - z_bar[None]
         P_bar = np.einsum("jk,jkab->kab", wn, P_post + d @ d.swapaxes(-1, -2))
@@ -1009,7 +1009,6 @@ class GSSFilter:
                 pr, log_norm[j, k] = _precompute_gaussian_logpdf(Sv[j, k])
                 prec[j, k, : pr.shape[0]] = pr  # fewer rows only for a singular Σ_V
         self._cprec, self._clog_norm = prec, log_norm
-        self._clogP = _log0(np.asarray(p.P, dtype=float))
 
         # initial law: Z_0 | r_0 = k ~ N(mu_z0(k), Sigma_z0(k))
         mu0 = np.array(self._mu_z0)[..., 0]  # (K, dim)
@@ -1062,17 +1061,22 @@ class GSSFilter:
         dev = y1.ravel()[None, :] - self._c0_my  # (K, s)
         white = np.einsum("kab,kb->ka", self._c0_prec, dev)
         log_w = _log0(self._pi_start) + self._c0_log_norm - 0.5 * np.sum(white**2, axis=1)
-        lse = float(logsumexp(log_w))
-        self._m_x = self._c0_mx + np.einsum("kab,kb->ka", self._c0_gain, dev)
-        self._V_x = self._c0_V.copy()
-        self._pi = np.exp(log_w - lse)
         y_pred = (self._pi_start @ self._c0_my).reshape(-1, 1)
+        if log_w.max() == -np.inf:  # keep the initial law
+            lse = self._ignored_observation()
+            q = self._p.q
+            self._m_x = self._c0_mx.copy()
+            self._V_x = np.array(self._Sigma_z0)[:, :q, :q]
+            self._y_used = y_pred
+        else:
+            lse = self._set_pi(log_w)
+            self._m_x = self._c0_mx + np.einsum("kab,kb->ka", self._c0_gain, dev)
+            self._V_x = self._c0_V.copy()
         return self._cgo_result(lse, y1 - y_pred)
 
     def _update_step_cgo(self, y_new: np.ndarray) -> FilterResult:
         """Weight the K^2 pairs by their innovation, move the K means, merge."""
         p = self._p
-        K = p.K
         yp, y = self._y_prev.ravel(), y_new.ravel()
         u_prev = self._u_prev
         has_u = self._G is not None and u_prev is not None
@@ -1085,16 +1089,17 @@ class GSSFilter:
             x_drift = x_drift + self._cGx @ u
         nu = y[None, None, :] - y_pred
         white = np.einsum("jkab,jkb->jka", self._cprec, nu)
-        log_w = (
-            _log0(self._pi)[:, None]
-            + self._clogP
-            + self._clog_norm
-            - 0.5 * np.sum(white**2, axis=2)
-        )
-        log_lik = float(logsumexp(log_w.ravel()))
-        w = np.exp(log_w - log_w.max())
-        w /= w.sum()
-        innov = y_new - np.einsum("j,jk,jka->a", self._pi, p.P, y_pred).reshape(-1, 1)
+        log_prior = self._log_pi[:, None] + self._log_P
+        log_w = log_prior + self._clog_norm - 0.5 * np.sum(white**2, axis=2)
+        y_mean = np.einsum("j,jk,jka->a", self._pi, p.P, y_pred).reshape(-1, 1)
+        innov = y_new - y_mean
+        Qx = self._cQx
+        ignored = log_w.max() == -np.inf
+        if ignored:
+            # shortcut: the recursion needs a value of y; its predicted mean stands in,
+            # without its variance.
+            log_w, nu, self._y_used = log_prior, np.zeros_like(nu), y_mean
+            Qx = np.array(self._SW)[..., : p.q, : p.q]
 
         # pair-conditional moments of X_{n+1}
         m_pair = (
@@ -1102,16 +1107,17 @@ class GSSFilter:
             + x_drift
             + np.einsum("jkab,jkb->jka", self._cM, nu)
         )
-        V_pair = np.einsum("jkab,jbc,jkdc->jkad", self._cA, self._V_x, self._cA) + self._cQx
+        V_pair = np.einsum("jkab,jbc,jkdc->jkad", self._cA, self._V_x, self._cA) + Qx
 
         # merge over the departure regime
-        pi_new = w.sum(axis=0)
-        alive = pi_new > 1e-300
-        cond = np.where(alive[None, :], w / np.where(alive, pi_new, 1.0)[None, :], 1.0 / K)
+        log_col, cond = _collapse_log(log_w)
+        log_lik = self._set_pi(log_col)
+        if ignored:
+            log_lik = self._ignored_observation()
         m_new = np.einsum("jk,jka->ka", cond, m_pair)
         d = m_pair - m_new[None, :, :]
         V_new = np.einsum("jk,jkab->kab", cond, V_pair + d[..., :, None] * d[..., None, :])
-        self._pi, self._m_x = pi_new, m_new
+        self._m_x = m_new
         self._V_x = 0.5 * (V_new + np.swapaxes(V_new, -1, -2))
         return self._cgo_result(log_lik, innov)
 
@@ -1296,9 +1302,9 @@ def _safe_solve(A: np.ndarray, B: np.ndarray) -> np.ndarray:
     """
     Solve A X = B robustly.
 
-    Tries :func:`numpy.linalg.solve` first (fast LU). If A is singular or
-    ill-conditioned, falls back to :func:`numpy.linalg.lstsq` which uses
-    an SVD-based pseudo-inverse and handles rank-deficient A gracefully.
+    Tries :func:`numpy.linalg.solve` first (fast LU). If A is exactly singular,
+    falls back to :func:`numpy.linalg.lstsq` (SVD-based pseudo-inverse). A matrix
+    that is only ill-conditioned goes through the LU, without a message.
     """
     try:
         return np.linalg.solve(A, B)
@@ -1313,6 +1319,19 @@ def _log0(x):
     impossible regime stays impossible (a 1e-300 floor made it merely rare)."""
     with np.errstate(divide="ignore"):
         return np.log(x)
+
+
+def _collapse_log(log_w: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Merge the pair weights exp(log_w[j, k]) over the departure regime j.
+
+    Returns the log of the column sums (K,) and the weights of j given k (K, K), exact
+    also for a column whose sum underflows; an impossible k gets uniform weights.
+    """
+    m = log_w.max(axis=0)
+    dead = m == -np.inf
+    w = np.exp(np.where(dead, 0.0, log_w - np.where(dead, 0.0, m)))
+    tot = w.sum(axis=0)
+    return np.where(dead, -np.inf, m + np.log(tot)), w / tot
 
 
 def _sym(M: np.ndarray) -> np.ndarray:
@@ -1360,8 +1379,9 @@ def _precompute_gaussian_logpdf(cov: np.ndarray) -> tuple[np.ndarray, float]:
 
     This is mathematically identical to
     :func:`scipy.stats.multivariate_normal.logpdf` with
-    ``allow_singular=True``, but the expensive factorisation of *cov* is
-    done **once** here instead of on every call. The hot per-step loop
+    ``allow_singular=True`` (for a singular *cov*, on the support of the law only:
+    scipy gives −∞ outside it, this function does not), but the expensive
+    factorisation of *cov* is done **once** here instead of on every call. The hot per-step loop
     then only needs one small matrix–vector product (see
     :func:`_fast_logpdf`), which removes the O(N·K²) eigen-decompositions
     that ``multivariate_normal.logpdf`` would otherwise perform.

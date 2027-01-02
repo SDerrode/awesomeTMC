@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Minor findings of the 2027-01 audit. Results on ordinary data do not change.
+
+### Fixed
+- **Filters and smoothers, regimes ruled out by an outlier**: the regime probabilities are carried in log. With
+  forbidden transitions, a regime more than 745 nats behind was lost for good, even when later observations
+  pointed to it (`GSSFilter`, `reweight_smoother`, and the reference banks and smoothers of the experiments).
+- **`mode="gpb2"` and `mode="cgo"`**: an observation so large that its likelihood is 0 for every regime (about
+  1e154 standard deviations) gave NaN to the end of the series. It is now ignored, with a logged warning and
+  a log-likelihood of −∞ for that step.
+- **`mode="ngh_kf"`**: `u=None` at one step dropped the effect of the input of the step before.
+- **`fit_em_c0`**: a regime with too few points keeps its parameters instead of taking a null variance; fewer
+  than 3 observations are refused. In experiment S14a runs no longer stop on a collapsed regime: the two exact
+  conventions are monotone on all the runs, and the counts of the two others change a little.
+- **`fit_semi_supervised`**: a warning says when a regime had too few points and was not fitted. With
+  `constraint_each_iter=True` the starting point satisfies the constraint too, so that every regime does, and the
+  likelihood never decreases. **The estimates of this option can change.**
+- **`make_input`**: an array of shape (p, N) is refused (its values were shuffled); `square` is +1 then −1 (it was 0
+  at n = 0, and took the sign of a rounding error at the other zeros of the sine); the default period of `sin`
+  and `square` is at least 4 points. The input experiment of the report (`study.exp_consigne`) moves by 2.5 % at
+  most.
+- Docstrings that did not say what the code does (`gss_smoother`, `_safe_solve`, `_precompute_gaussian_logpdf`).
+
+### Changed
+- **`fit_supervised`** refuses a regime reached by q + s + 1 transitions or fewer (the fit was exact, with a null
+  noise), and warns below twice that number.
+- **Learning from a CSV**: a regime that is negative or not an integer is refused (−1 was counted in the last
+  regime, 1.7 read as 1).
+- **`GSSParams`, `PairGSSParams`, `FMatrix`**: NaN and infinite values are refused in every parameter; the shapes
+  are also checked under `python -O`. `repr(GSSParams)` no longer shows `pi0`, which was always "given".
+- **`imm_bank`, `gpb2_bank`, `imm_pair_bank`** (experiment scripts) return the log of the regime probabilities.
+
 ## [4.3.0] — 2027-01-02
 
 Medium findings of the 2027-01 audit, and an independent review of its corrections. On data in ordinary

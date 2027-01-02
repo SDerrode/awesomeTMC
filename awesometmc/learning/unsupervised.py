@@ -52,7 +52,7 @@ from awesometmc.classes.GSSParams import GSSParams
 from awesometmc.classes.NoiseCovariance import GSSNoiseCovariance
 from awesometmc.filter.gss_filter import _log0, _stationary_moments
 from awesometmc.filter.gss_smoother import _forward_backward
-from awesometmc.learning.semi_supervised import _log_mvn_batch
+from awesometmc.learning.semi_supervised import _collapsed, _log_mvn_batch
 from awesometmc.learning.supervised import _nearest_spd, _wls
 
 __all__ = ["fit_em_c0", "c0_chain_to_gss", "EMC0Result"]
@@ -150,7 +150,11 @@ def _estep(ys_, omega, P, D, bY, SV):
 
 
 def _mstep(ys_, gamma, xi, prev):
-    """Closed-form weighted update of (P, D_r, b^Y_r, Σ_V(r))."""
+    """Closed-form weighted update of (P, D_r, b^Y_r, Σ_V(r)).
+
+    A regime fitted on too few points (Σ_V(r) almost singular on the scale of the data)
+    keeps its previous D_r, b^Y_r, Σ_V(r): its likelihood would blow up. The likelihood
+    still never decreases (generalized EM)."""
     P_prev, D_prev, bY_prev, SV_prev = prev
     K = gamma.shape[1]
     s = ys_.shape[1]
@@ -169,9 +173,9 @@ def _mstep(ys_, gamma, xi, prev):
         tot = float(w.sum())
         if tot <= _WEIGHT_FLOOR:
             continue
-        D[k], b, cov = _wls(ys_[:-1], ys_[1:], w)
-        bY[k] = b.reshape(s, 1)
-        SV[k] = _nearest_spd(cov)
+        slope, b, cov = _wls(ys_[:-1], ys_[1:], w)
+        if not _collapsed(cov, ys_):
+            D[k], bY[k], SV[k] = slope, b.reshape(s, 1), _nearest_spd(cov)
     return P, D, bY, SV
 
 
@@ -195,11 +199,11 @@ def _kmeans_init(ys_, K, seed):
     xi = np.zeros((N - 1, K, K))
     xi[np.arange(N - 1), labels[:-1], labels[1:]] = 1.0
     s = ys_.shape[1]
-    prev = (
+    prev = (  # kept by a regime with too few points: the law of the whole series
         np.full((K, K), 1.0 / K),
         [np.zeros((s, s)) for _ in range(K)],
-        [np.zeros((s, 1)) for _ in range(K)],
-        [np.eye(s) for _ in range(K)],
+        [ys_.mean(axis=0).reshape(s, 1) for _ in range(K)],
+        [_nearest_spd(np.atleast_2d(np.cov(ys_, rowvar=False))) for _ in range(K)],
     )
     P, D, bY, SV = _mstep(ys_, gamma, xi, prev)
     P = 0.9 * P + 0.1 / K  # soften the hard counts (no zero transitions)
@@ -271,7 +275,7 @@ def fit_em_c0(
     Parameters
     ----------
     ys : array-like (N, s)
-        Observations.
+        Observations, N >= 3.
     K : int
         Number of regimes.
     theta0 : tuple (P, D, bY, SV), optional
@@ -289,6 +293,8 @@ def fit_em_c0(
     """
     ys_ = np.asarray(ys, dtype=float)
     ys_ = ys_.reshape(ys_.shape[0], -1)
+    if len(ys_) < 3:
+        raise ValueError(f"fit_em_c0 needs at least 3 observations, got {len(ys_)}.")
     theta = theta0 if theta0 is not None else _kmeans_init(ys_, K, seed)
     omega = np.full(K, 1.0 / K)
     log_liks: list[float] = []
