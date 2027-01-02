@@ -37,7 +37,7 @@ keywords:
   - ENSO
   - signal processing
 license: AGPL-3.0-or-later
-version: "4.3.0"
+version: "4.4.0"
 date-released: "2027-01-02"
 preferred-citation:
   type: generic
