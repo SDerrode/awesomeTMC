@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.3.0] — 2027-01-02
+
+Medium findings of the 2027-01 audit, and an independent review of its corrections. On data in ordinary
+units and levels the filters and smoothers give the same results as in 4.2.0. **Behaviour that changes:**
+`imm_domain_residual` is in noise units; the run selected by `fit_semi_supervised` can change; the
+learning functions no longer depend on the level or the units of the data; the smoothers warn off their
+family; the constant-gain filter of `cns_exactness` is, off AB, the one the paper defines.
+
 ### Fixed
 - **`mode="ngh_kf"`, stationary moments** (also `stationary_moments`, `with_stationary_init`): solved as a
   linear system, with centred covariances, instead of a fixed-point iteration. With a level above about 1e6
