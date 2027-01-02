@@ -253,6 +253,8 @@ class GSSParams:
         pi0 = np.asarray(pi0, dtype=float)
         if pi0.shape != (K,):
             raise ParamError(f"pi0 must have shape ({K},), got {pi0.shape}.")
+        if not np.all(np.isfinite(pi0)):
+            raise ParamError("pi0 is not finite.")
         if np.any(pi0 < 0.0):
             raise ParamError("pi0 must have non-negative entries.")
         total = float(pi0.sum())
@@ -273,6 +275,8 @@ class GSSParams:
                 arr = np.asarray(arr)
                 if arr.shape != shape:
                     raise ParamError(f"{name}[{k}] must have shape {shape}, got {arr.shape}.")
+                if not np.all(np.isfinite(np.asarray(arr, dtype=float))):
+                    raise ParamError(f"{name}[{k}] is not finite.")
 
     @staticmethod
     def _validate_b_list(b_list: list | None, K: int, dim_z: int) -> None:
@@ -306,6 +310,8 @@ class GSSParams:
             arr = np.asarray(arr)
             if arr.shape != (q + s, p):
                 raise ParamError(f"G_list[{k}] must have shape ({q + s}, {p}), got {arr.shape}.")
+            if not np.all(np.isfinite(np.asarray(arr, dtype=float))):
+                raise ParamError(f"G_list[{k}] is not finite.")
 
     # ------------------------------------------------------------------
     # Stationary distribution
@@ -584,10 +590,7 @@ class GSSParams:
         print("=" * 50)
 
     def __repr__(self) -> str:
-        return (
-            f"<GSSParams(K={self._K}, q={self._q}, s={self._s}, "
-            f"pi0={'stationary' if self._pi0 is None else 'given'})>"
-        )
+        return f"<GSSParams(K={self._K}, q={self._q}, s={self._s})>"
 
 
 class NGHMSMParams(GSSParams):

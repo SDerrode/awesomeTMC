@@ -14,7 +14,8 @@ O(N K²) two-pass algorithm, but the *mechanism* differs per family:
     Smoothed regime posteriors ``p(r_n | y_{1:N})`` and pair posteriors
     ``p(r_n, r_{n+1} | y_{1:N})`` from an HMM forward-backward on the observed
     chain: under AB the pair (R, Y) is Markov with kernel ``Q`` (kernel
-    ``"ab"``); under C≡0 the Y-chain is Markov on its own (kernel ``"c0"``);
+    ``"ab"``); under C≡0 (R, Y) is Markov too, and its kernel does not involve the
+    state (kernel ``"c0"``);
     under slaving (A) only, the lag-1 chain (R, (Y_{n-1}, Y_n)) is Markov
     (kernel ``"lag1"``). Exact on the matching family.
 
@@ -72,7 +73,7 @@ import warnings
 import numpy as np
 
 from awesometmc.classes.PairGSSParams import PairGSSParams
-from awesometmc.filter.gss_filter import AB_TOL, CGO_TOL, _log0
+from awesometmc.filter.gss_filter import AB_TOL, CGO_TOL, _collapse_log, _log0
 from awesometmc.utils.ab_constraint import (
     ab_residual_max,
     channel_size,
@@ -287,7 +288,7 @@ def _forward_backward(la, log_ker):
 # ---------------------------------------------------------------------------
 def _log_kernel_c0(params, ys_):
     """{C≡0} kernel: Q0[n,j,k] = log P[j,k] + log N(y_{n+1}; D_k y_n + bY_k, Σ_V(k)).
-    The Y-chain is Markov on its own — no state read-out enters."""
+    (R, Y) is Markov and its kernel does not involve the state — no read-out enters."""
     if isinstance(params, PairGSSParams):
         return _log_kernel_c0_pair(params, ys_)
     K, s = params.K, params.s
@@ -472,8 +473,8 @@ def regime_smoother(params, ys, kernel: str = "ab"):
     """Smoothed regime posteriors p(r_n | y_{1:N}) and pairs, O(N K²).
 
     ``kernel`` selects the observed-chain Markov structure: ``"ab"`` (pair
-    (R, Y) Markov under AB), ``"c0"`` (Y-chain Markov under C≡0) or ``"lag1"``
-    (lag-1 chain Markov under slaving (A)). Exact on the matching family.
+    (R, Y) Markov under AB), ``"c0"`` ((R, Y) Markov under C≡0, without the
+    state) or ``"lag1"`` (lag-1 chain Markov under slaving (A)). Exact on the matching family.
 
     Returns ``(gamma (N,K), gamma_pair (N−1,K,K), log_lik)``.
     """
@@ -546,7 +547,7 @@ def reweight_smoother(params, ys):
     ys_ = np.asarray(ys, dtype=float).reshape(-1, s)
     N = ys_.shape[0]
     H = _obs_matrix(q, s)
-    P = params.P
+    log_P = _log0(params.P)
     F = [params.f_matrix.F(k) for k in range(K)]
     b = [params.b(k).reshape(dim, 1) for k in range(K)]
     SW = [params.noise_cov.Sigma_W(k) for k in range(K)]
@@ -562,8 +563,7 @@ def reweight_smoother(params, ys):
         )
         zs[k], Ps[k] = z, Pc
         la[k] = float(_log0(pi0[k]) + ll)
-    al = np.exp(la - la.max())
-    al /= al.sum()
+    lal = la - _logsumexp(la)  # in log: a regime of probability exp(-1000) can come back
     xs = np.zeros((N, K, q))
     Pxs = np.zeros((N, K, q, q))
     for k in range(K):
@@ -572,19 +572,17 @@ def reweight_smoother(params, ys):
     for n in range(1, N):
         yn = ys_[n].reshape(s, 1)
         nzs, nPs, nla = [None] * K, [None] * K, np.zeros(K)
+        lcbar, mix = _collapse_log(lal[:, None] + log_P)
         for k in range(K):
-            w = np.array([P[j, k] * al[j] for j in range(K)])
-            cbar = float(w.sum())
-            w = w / cbar if cbar > 1e-300 else np.full(K, 1.0 / K)
+            w = mix[:, k]
             z0 = sum(w[j] * zs[j] for j in range(K))
             P0 = sum(w[j] * (Ps[j] + (zs[j] - z0) @ (zs[j] - z0).T) for j in range(K))
             z_pred = F[k] @ z0 + b[k]
             P_pred = F[k] @ P0 @ F[k].T + SW[k]
             nzs[k], nPs[k], ll = _kalman_exact_y_update(z_pred, 0.5 * (P_pred + P_pred.T), yn, H)
-            nla[k] = float(_log0(cbar) + ll)
+            nla[k] = float(lcbar[k] + ll)
         zs, Ps = nzs, nPs
-        al = np.exp(nla - nla.max())
-        al /= al.sum()
+        lal = nla - _logsumexp(nla)
         for k in range(K):
             xs[n, k] = zs[k][:q, 0]
             Pxs[n, k] = Ps[k][:q, :q]

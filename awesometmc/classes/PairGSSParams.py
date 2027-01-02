@@ -121,7 +121,7 @@ class PairGSSParams:
             if G_arr.ndim != 4 or G_arr.shape[:3] != (K, K, dim):
                 raise ParamError(f"G must have shape ({K}, {K}, {dim}, p), got {G_arr.shape}.")
             self._p = int(G_arr.shape[3])
-            self._G = G_arr
+            self._G = self._as_pair_array(G_arr, "G", (dim, self._p))
 
         self._chol_W = np.empty_like(self._SW)
         for j, k in itertools.product(range(K), repeat=2):

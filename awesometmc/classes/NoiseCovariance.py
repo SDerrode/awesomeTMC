@@ -82,9 +82,8 @@ class GSSNoiseCovariance:
         Delta_list: list[np.ndarray],
         Sigma_V_list: list[np.ndarray],
     ) -> None:
-        if __debug__:
-            self._validate_dims(K, q, s)
-            self._validate_blocks(K, q, s, Sigma_U_list, Delta_list, Sigma_V_list)
+        self._validate_dims(K, q, s)
+        self._validate_blocks(K, q, s, Sigma_U_list, Delta_list, Sigma_V_list)
 
         self._K = int(K)
         self._q = int(q)

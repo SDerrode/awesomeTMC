@@ -750,9 +750,8 @@ def _joint_min_eig(params: dict, k: int) -> float:
 
 
 class TestEMJointNoiseCovariancePSD:
-    """The M-step clamps Σ_U and Σ_V blockwise but reassembles the JOINT
-    Σ_W = [[Σ_U, Δ], [Δᵀ, Σ_V]] without re-checking it; guard that the joint
-    covariance stays positive semi-definite after AB-constrained EM."""
+    """The joint Σ_W = [[Σ_U, Δ], [Δᵀ, Σ_V]] stays positive semi-definite after
+    AB-constrained EM (the floor is set on the whole matrix)."""
 
     def test_scalar(self, simulated):
         xs, ys, _, _ = simulated

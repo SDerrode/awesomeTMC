@@ -154,7 +154,10 @@ def _read_csv(
 
     for i, row in enumerate(rows):
         try:
-            rs[i] = int(float(row[idx_r]))
+            r = float(row[idx_r])
+            if r < 0 or not r.is_integer():
+                raise ValueError(f"regime r = {row[idx_r].strip()} is not an integer >= 0")
+            rs[i] = int(r)
             for j, xi in enumerate(x_idx):
                 xs[i, j] = float(row[xi])
             for j, yi in enumerate(y_idx):
@@ -370,8 +373,8 @@ def fit_supervised(
     ------
     ValueError
         If any regime never appears as a *source* in the transition
-        sequence (cannot estimate P row), or never appears as a
-        *destination* (cannot estimate F(k) by OLS).
+        sequence (cannot estimate P row), or appears as a *destination* in no more
+        than q + s + 1 transitions (cannot estimate F(k) and Σ_W(k)).
     """
     if constraint not in (None, "ab"):
         raise ValueError(f"constraint must be None or 'ab', got {constraint!r}")
@@ -424,10 +427,15 @@ def fit_supervised(
         _log.info("Regime k=%d: %d transitions (OLS)", k, N_k)
         if verbose:
             print(f"  Regime k={k}: {N_k} transitions for OLS")
-        if N_k < dim_z + 1:
+        if N_k <= dim_z + 1:
+            raise ValueError(
+                f"Regime k={k}: {N_k} transition(s) for {dim_z + 1} coefficients per "
+                "equation — the fit is exact and leaves no residual to estimate the noise."
+            )
+        if N_k < 2 * (dim_z + 1):
             _log.warning(
-                "Regime k=%d: only %d samples for %d parameters — "
-                "OLS solution may be underdetermined.",
+                "Regime k=%d: only %d transitions for %d coefficients per equation — "
+                "its noise covariance is unreliable.",
                 k,
                 N_k,
                 dim_z + 1,

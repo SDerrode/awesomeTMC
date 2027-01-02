@@ -294,8 +294,14 @@ class TestFitSupervised:
     def test_pi0_is_none(self, fitted_params):
         assert fitted_params["pi0"] is None
 
-    def test_missing_destination_regime_raises(self, tmp_path):
-        """A CSV where regime 1 never appears as destination → ValueError."""
+    def test_missing_destination_regime_raises(self):
+        """Regime 1 is only the first point, never a destination → ValueError."""
+        z = np.arange(20.0).reshape(-1, 1)
+        with pytest.raises(ValueError, match="destination"):
+            fit_supervised(np.array([1] + [0] * 19), z, z, 2, 1, 1)
+
+    def test_single_regime(self, tmp_path):
+        """A CSV that stays in regime 0 gives K = 1."""
         p = tmp_path / "one_dest.csv"
         # r always stays 0 (no transition to k=1)
         lines = ["n,r,x_0,y_0"] + [f"{n},0,{n:.1f},{n:.1f}" for n in range(20)]

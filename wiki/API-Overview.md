@@ -201,7 +201,7 @@ Baum-Welch EM with k-means initialisation and multi-start. Returns
 With `constraint='ab'`, each regime is refitted under the constraint at the end
 of an unconstrained EM; set `constraint_each_iter=True` to apply it at every
 M-step instead (the constraint then holds throughout, and the log-likelihood
-is non-decreasing from the second iteration on).
+is non-decreasing).
 
 ## Utilities
 

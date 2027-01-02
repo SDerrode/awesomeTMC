@@ -27,9 +27,8 @@ likelihood under the constraint, with the final posteriors γ_n(k) as weights.
 
 With ``--constraint-each-iter`` this constrained fit is the M-step itself: the
 constraint holds throughout the optimisation, and the result is a (local)
-maximum of the likelihood under the constraint. The likelihood never decreases
-from the second iteration on; the starting point is not constrained, so the first
-step can lower it.
+maximum of the likelihood under the constraint. The starting point satisfies the
+constraint too, and the likelihood never decreases.
 
 Initialisation
 --------------
@@ -326,12 +325,29 @@ def _initialize_kmeans(
     return R_init
 
 
+def _identity_start(Z, q, s, constraint=None, delta_zero=False):
+    """(F, b, Σ_W) given to a regime with too few points for a fit: F = I, b = 0 and a
+    noise as large as the data; with a constraint, its projection, centred on the data."""
+    mean = Z.mean(axis=0).reshape(q + s, 1)
+    F = np.eye(q + s)
+    S = _nearest_spd(1.1 * np.cov(Z, rowvar=False))
+    if constraint is not None or delta_zero:
+        A, B, C, D, SU, Dt, SV = _apply_constraints(
+            F[:q, :q], F[:q, q:], F[q:, :q], F[q:, q:], S[:q, :q], S[:q, q:], S[q:, q:],
+            q, s, constraint, delta_zero, where="start",
+        )  # fmt: skip
+        F, S = np.block([[A, B], [C, D]]), np.block([[SU, Dt], [Dt.T, SV]])
+    return F, mean - F @ mean, S
+
+
 def _initialize_params_from_R(
     R: np.ndarray,
     Z: np.ndarray,
     K: int,
     q: int,
     s: int,
+    constraint: str | None = None,
+    delta_zero: bool = False,
 ) -> tuple[
     list[np.ndarray],
     list[np.ndarray],
@@ -344,7 +360,7 @@ def _initialize_params_from_R(
     """
     Run a quick supervised OLS on the hard assignment R to seed EM.
 
-    Falls back to identity / unit dynamics for regimes that lack data.
+    Falls back to :func:`_identity_start` for regimes that lack data.
     """
     dim_z = q + s
     N = Z.shape[0]
@@ -367,7 +383,7 @@ def _initialize_params_from_R(
     counts = np.array([(R == k).sum() for k in range(K)], dtype=float)
     pi0 = (counts + 1.0) / (counts.sum() + K)
 
-    # F, b, Σ_W via supervised OLS per regime (no constraint at init)
+    # F, b, Σ_W via supervised OLS per regime
     F_list, b_list, SigW_list = [], [], []
     mu_z0_list, Sigma_z0_list = [], []
 
@@ -380,23 +396,14 @@ def _initialize_params_from_R(
         if idx.size >= dim_z + 1:
             Z_curr = Z[idx]
             Z_next = Z[idx + 1]
-            A, B, C, D, SU, Dt, SV, b = _fit_regime(
-                Z_curr, Z_next, q, s, constraint=None, delta_zero=False
-            )
+            A, B, C, D, SU, Dt, SV, b = _fit_regime(Z_curr, Z_next, q, s, constraint, delta_zero)
             F = np.block([[A, B], [C, D]])
             SigW = np.block([[SU, Dt], [Dt.T, SV]])
-        else:
-            # Fallback for tiny clusters
-            F = np.eye(dim_z)
-            b = np.zeros((dim_z, 1))
-            SigW = 1.1 * Z_global_cov
-
-        if _collapsed(SigW, Z):  # a tiny cluster fitted (almost) exactly
-            F, b = np.eye(dim_z), np.zeros((dim_z, 1))
-            SigW = 1.1 * Z_global_cov
+        if idx.size < dim_z + 1 or _collapsed(SigW, Z):  # a tiny cluster
+            F, b, SigW = _identity_start(Z, q, s, constraint, delta_zero)
         F_list.append(F)
         b_list.append(b)
-        SigW_list.append(_nearest_spd(SigW))
+        SigW_list.append(SigW)
 
         # μ_z0, Σ_z0: per-regime sample moments, fallback to global
         in_k = R == k
@@ -454,21 +461,26 @@ def _em_run(
     Returns
     -------
     params : dict   — same keys as fit_supervised
-    info   : dict   — {log_lik, log_lik_history, n_iter, converged, init_seed};
+    info   : dict   — {log_lik, log_lik_history, n_iter, converged, init_seed,
+             n_unfitted (regimes left at the fallback start)};
              ``log_lik`` is that of the returned model, ``log_lik_history`` that of the
              EM iterates (before the final refit of the initial law and the constraint)
     """
     dim_z = q + s
     N = Z.shape[0]
 
+    log_lik_history: list[float] = []
+    converged = False
+    # When constraint_each_iter is False, run unconstrained inside the EM loop; the
+    # constraint is applied once at the end.
+    ms_constraint = constraint if constraint_each_iter else None
+    ms_delta_zero = delta_zero if constraint_each_iter else False
+
     # --- Init ---
     R_init = _initialize_kmeans(Z, K, seed=init_seed)
     (F_list, b_list, SigW_list, P, pi0, mu_z0_list, Sigma_z0_list) = _initialize_params_from_R(
-        R_init, Z, K, q, s
+        R_init, Z, K, q, s, ms_constraint, ms_delta_zero
     )
-
-    log_lik_history: list[float] = []
-    converged = False
 
     for it in range(max_iter):
         gamma, xi, log_lik = _e_step(
@@ -505,10 +517,6 @@ def _em_run(
         pi0 = gamma[0] / gamma[0].sum()
 
         # F(k), b(k), Σ_W(k) — weighted per regime
-        # When constraint_each_iter is False, run unconstrained inside the
-        # EM loop; the constraint is applied once at the end.
-        ms_constraint = constraint if constraint_each_iter else None
-        ms_delta_zero = delta_zero if constraint_each_iter else False
         Z_curr = Z[:-1]
         Z_next = Z[1:]
         for k in range(K):
@@ -540,6 +548,10 @@ def _em_run(
                 continue
             mu_z0_list[k] = mu.reshape(dim_z, 1)
             Sigma_z0_list[k] = _nearest_spd(cov)
+
+    # regimes never fitted: they still have the parameters of the fallback start
+    F_id, _, _ = _identity_start(Z, q, s, ms_constraint, ms_delta_zero)
+    n_unfitted = sum(np.array_equal(F, F_id) for F in F_list)
 
     # ----- Decompose final F / Σ_W into A,B,C,D / Σ_U,Δ,Σ_V -----
     # When constraint_each_iter is False and (constraint or delta_zero) is
@@ -615,6 +627,7 @@ def _em_run(
         "n_iter": len(log_lik_history),
         "converged": converged,
         "init_seed": init_seed,
+        "n_unfitted": n_unfitted,
     }
     return params, info
 
@@ -702,8 +715,7 @@ def fit_semi_supervised(
     -----
     Under ``constraint="ab"`` the M-step has a closed form (two regressions, see
     :func:`awesometmc.learning.supervised._fit_ab`), so that the log-likelihood
-    is non-decreasing in both modes (with ``constraint_each_iter``, from the second
-    iteration on: the starting point is not constrained). ``best_log_lik`` and ``all_log_liks`` are those
+    is non-decreasing in both modes. ``best_log_lik`` and ``all_log_liks`` are those
     of the models each run would return (constraint and final initial law included), and
     the best run is chosen on them; ``log_lik_history`` is that of the EM iterates.
     """
@@ -753,6 +765,14 @@ def fit_semi_supervised(
 
     if best_params is None:
         raise RuntimeError("All EM runs failed.  Try lowering K, increasing N, or changing seed.")
+
+    if best_info["n_unfitted"]:
+        _log.warning(
+            "%d of the %d regimes had too few points for a fit: F = I and the covariance of "
+            "the data stand in for an estimate. Lower K or give more data.",
+            best_info["n_unfitted"],
+            K,
+        )
 
     # Canonical regime ordering
     best_params = _reorder_regimes(best_params)
