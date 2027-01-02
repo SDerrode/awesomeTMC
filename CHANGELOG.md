@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Minor findings of the 2027-01 audit. Results on ordinary data do not change.
 
+### Added
+- **`python -m awesometmc.experiments.tac_rivers diagnostics`** (TAC paper, Section V-D): transition log-density per
+  step, conditional autoregression and residual correlation of the models fitted to the river data, and errors of
+  the filters on data simulated from the fitted THGMSM. The results of case `d` do not change.
+
 ### Fixed
 - **Filters and smoothers, regimes ruled out by an outlier**: the regime probabilities are carried in log. With
   forbidden transitions, a regime more than 745 nats behind was lost for good, even when later observations

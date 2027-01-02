@@ -33,6 +33,11 @@ The outputs are written to `results/tac_simulations/` (`--out` to change it).
 `python -m awesometmc.experiments.tac_stationary sensitivity` adds 104 one-at-a-time
 perturbations of the parameters of case `e` (`exp_e_sensitivity.json`).
 
+`python -m awesometmc.experiments.tac_rivers diagnostics` (~2 min) compares the three
+families as descriptions of the river data (`exp_d_diagnostics.json`): transition
+log-density per step, conditional autoregression, correlation of the residuals, and
+errors of the filters on data simulated from the fitted THGMSM.
+
 Earlier versions of the manuscript (not in the paper):
 
 ```bash
@@ -66,7 +71,7 @@ Derrode) come from two scripts, which compare the filters with the exact filter 
 enumeration of the \(K^N\) regime paths:
 
 ```bash
-python -m awesometmc.experiments.cns_exactness      # experiments E1–E11, printed as the paper's tables
+python -m awesometmc.experiments.cns_exactness      # experiments E1–E12, printed as the paper's tables
 python -m awesometmc.experiments.make_cns_figures   # the two figures
 ```
 
