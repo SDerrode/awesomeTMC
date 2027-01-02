@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.2.0] — 2027-01-02
+
+Corrections from the 2027-01 audit. The constant-gain filter (`mode="ngh_kf"`) was wrong in three cases:
+data in very small units, a plain `GSSParams` with an explosive regime, and the second step of a model
+without a stationary law. Other results of the filters are unchanged. **Behaviour that changes:** the
+estimates with `constraint="ab"` are now the constrained maximum of the likelihood; the smoothers refuse
+a model with exogenous inputs; `log_liks` of `fit_em_c0` is conditional on y_1; `gpb2_bank` and
+`imm_pair_bank` (experiment scripts) return log pair likelihoods.
+
 ### Fixed
 - **`mode="ngh_kf"` with data in small units**: covariances were floored at an absolute 1e-9, which gave
   wrong regime probabilities (error 0.3 to 0.6) without a warning as soon as a variance was below 1e-9.
