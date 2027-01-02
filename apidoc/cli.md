@@ -73,7 +73,7 @@ $ awesometmc-check --model M1
 model            M1  (K=2, q=1, s=1, p=0)
 AB constraint    holds  (max relative block residual 0.000e+00, regime 0, block A)
 family           CGOMSM2
-exact filter     available
+exact filter     available (mode ngh_kf, gpb2)
 IMM exact        False  (residual 2.457e-01)
 GPB2 exact       True  (residual 1.301e-16)
 constant gain    True
@@ -84,13 +84,15 @@ The AB test is the block test of [`ab_residual_max`](api/constraints.md): the la
 relative residual of \(A(k) - M(k)C(k)\) and \(B(k) - M(k)D(k)\),
 \(M(k) = \Delta(k)\Sigma_V(k)^{-1}\), over the regimes, compared with \(10^{-6}\). The
 family is CGOMSM2 when [`validate_ngh_msm`](api/constraints.md) finds no issue, CGOMSM1
-when the constraint holds with \(C = 0\). The exactness domains are those of
+when \(C(k) = 0\) for every regime. The exact filter line gives the modes of `GSSFilter`
+that are exact on the model. The exactness domains are those of
 [`exactness_domains`](api/constraints.md): IMM is exact iff \(C(k) = 0\) for every
 regime, GPB2 iff \(C(k)(A(j) - M(j)C(j)) = 0\) for every pair \((j, k)\), the constant-gain
 filter iff the AB constraint holds — under the non-degeneracy assumption (G).
 
-**Exit status**: 0 when the AB constraint holds, 1 otherwise (2 for a usage error), so
-that a script can test a model: `awesometmc-check -m my_model.py && echo exact`.
+**Exit status**: 0 when the AB constraint holds, 1 otherwise (2 for a usage error), even
+if another exact filter applies, so that a script can test a model:
+`awesometmc-check -m my_model.py && echo AB`.
 
 ## awesometmc-simulate
 

@@ -146,7 +146,7 @@ def test_ngh_kf_exact_with_an_explosive_regime():
         logging.disable(logging.NOTSET)
     rf, rg = [f.step(y) for y in ys], [g.step(y) for y in ys]
     assert abs(rf[0].log_lik - rg[0].log_lik) < 1e-12  # same first step
-    for a_, b_ in zip(rf[50:], rg[50:]):
+    for a_, b_ in zip(rf, rg):
         assert abs(a_.E_x.item() - b_.E_x.item()) < 1e-9
         assert np.abs(a_.pi - b_.pi).max() < 1e-9
         assert abs(a_.log_lik - b_.log_lik) < 1e-9
