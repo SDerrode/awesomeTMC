@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Path from a user's CSV file to a fitted model and its filter. **Behaviour that changes:** the estimates of
+`fit_semi_supervised` can change (new starting points); a fitted model is written in the current directory by
+default, and no longer inside the package; data files with a gap in `n` are refused by the learning commands.
+
+### Fixed
+- **`fit_semi_supervised`**: the k-means start often led EM far from the maximum of the likelihood (235 nats below on
+  M1 with N = 4000, regime error 47 % instead of 28 %). The runs now start in turn from random blocks of
+  consecutive steps and from k-means. A warning says when the best run had not converged.
+- **Regime that the chain leaves for good** (e.g. data with a single switch): a warning says that the filters, which
+  start from the stationary law, will never use it.
+- **Column `n`**: the learning commands refuse a file whose `n` does not go up by 1 (shuffled rows, missing steps);
+  `awesometmc-filter`, `GSSFilter.run_csv` and the GUI warn.
+- **Learning commands, output file**: the default is the current directory, and an existing file is not overwritten
+  (the semi-supervised command could replace `model_em_K2_q1_s1.py` of the package). The model file is valid Python
+  whatever its name and the path of the data (`my-model.py`, `2026_flow.py`, Windows paths), and the last
+  message gives the path to use.
+- **Semi-supervised command**: the column `r` is no longer required.
+- **CSV files saved by Excel** (UTF-8 with a byte-order mark) are read by the learning commands, the GUI and `make_input`.
+- **Missing or infinite values**: the learning commands name the row; `GSSFilter.run_csv` and the GUI refuse them
+  (they gave NaN).
+
 ## [4.4.0] — 2027-01-02
 
 Minor findings of the 2027-01 audit, and diagnostics of the models fitted to the river data of the TAC paper. On

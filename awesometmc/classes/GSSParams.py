@@ -338,6 +338,10 @@ class GSSParams:
           ``|·|`` would mask a non-distribution vector);
         * **degenerate** — the eigenvector sums to ~0 (fallback: uniform).
 
+        A regime that the chain leaves for good has probability 0 in this law. The
+        filters start from it, so they never use that regime: a ``UserWarning`` says so
+        (not a ``RuntimeWarning``, which callers silence for non-stationary models).
+
         Returns
         -------
         ndarray of shape (K,), non-negative, summing to 1.
@@ -390,7 +394,17 @@ class GSSParams:
             )
             return np.full(K, 1.0 / K)
 
-        return pi / total
+        pi = pi / total
+        gone = np.flatnonzero(pi < 1e-12)
+        if gone.size:
+            warnings.warn(
+                f"Regime(s) {gone.tolist()} have probability 0 in the stationary law of P: the "
+                "filters start from this law and will never use them, even if the series "
+                "begins there. Give P a small probability of coming back to them.",
+                UserWarning,
+                stacklevel=2,
+            )
+        return pi
 
     def as_pair(self):
         """

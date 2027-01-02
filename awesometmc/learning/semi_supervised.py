@@ -32,10 +32,12 @@ constraint too, and the likelihood never decreases.
 
 Initialisation
 --------------
-K-means on the first differences ΔZ_n = Z_{n+1} − Z_n produces a hard
-regime assignment, which is fed to the supervised OLS to get F(k), b(k),
-Σ_W(k), and P.  Multiple random restarts are run; the one with the
-highest final log-likelihood is kept (`--n-inits`, default 10).
+A hard regime assignment is fed to the supervised OLS to get F(k), b(k),
+Σ_W(k), and P.  Multiple random restarts are run (`--n-inits`, default 10); the
+one with the highest final log-likelihood is kept.  They use in turn two starts:
+blocks of consecutive steps with random regimes, which suit regimes that last, and
+k-means on the first differences ΔZ_n = Z_{n+1} − Z_n, which suits regimes that
+alternate quickly.  Each start can miss the best solution where the other finds it.
 
 After convergence regimes are reordered by the first diagonal entry of A
 (descending) to mitigate label-switching across runs.
@@ -46,7 +48,7 @@ Usage
 
 Options
 -------
-    csv                    Path to the (R,X,Y) or (X,Y) CSV.  If 'r' is
+    csv                    Path to the CSV (columns n, x_*, y_*).  If 'r' is
                            present it is *ignored*.
     -K, --K                Number of regimes (required)
     --constraint ab   Fit under the AB constraint
@@ -56,8 +58,9 @@ Options
     --n-inits              Number of random restarts (default 10)
     --max-iter             Maximum EM iterations per run (default 100)
     --tol                  Convergence tolerance on Δ log L (default 1e-5)
-    --seed                 Random seed for k-means restarts
-    --output PATH          Output .py path
+    --seed                 Random seed of the restarts
+    --output PATH          Output .py path (default: <model name>.py in the current
+                           directory; an existing file is then not overwritten)
     --model-name NAME      File / class base name
     -v, --verbose          Print per-iteration log-likelihood
 """
@@ -75,12 +78,12 @@ from scipy.linalg import solve_triangular
 
 from awesometmc.filter.gss_smoother import _forward_backward
 from awesometmc.learning.supervised import (
-    _class_name_from_stem,
     _fit_ab,
     _fit_regime,
-    _generate_model_code,
     _nearest_spd,
+    _output_path,
     _read_csv,
+    _save_model,
     _spd_noise_blocks,
     _wls,
 )
@@ -325,6 +328,15 @@ def _initialize_kmeans(
     return R_init
 
 
+def _initialize_blocks(Z: np.ndarray, K: int, seed: int) -> np.ndarray:
+    """Hard assignment (N,) of blocks of consecutive steps to regimes drawn at random,
+    each regime getting the same number of blocks (up to one)."""
+    N = len(Z)
+    length = max(1, min(25, N // (4 * K)))  # 25 steps, less on a short series
+    blocks = np.random.default_rng(seed).permutation(np.arange(-(-N // length)) % K)
+    return np.repeat(blocks, length)[:N]
+
+
 def _identity_start(Z, q, s, constraint=None, delta_zero=False):
     """(F, b, Σ_W) given to a regime with too few points for a fit: F = I, b = 0 and a
     noise as large as the data; with a constraint, its projection, centred on the data."""
@@ -447,9 +459,10 @@ def _em_run(
     tol: float,
     verbose: bool,
     constraint_each_iter: bool = False,
+    start: str = "kmeans",
 ) -> tuple[dict, dict]:
     """
-    Single EM run from one k-means initialisation.
+    Single EM run from one initialisation.
 
     Parameters
     ----------
@@ -457,6 +470,8 @@ def _em_run(
         If True, apply the constraint (Δ=0 and/or AB) at every M-step.
         If False (default), run EM unconstrained and refit once under the
         constraint with the final posteriors.
+    start : 'kmeans' | 'blocks'
+        See "Initialisation" in the module docstring.
 
     Returns
     -------
@@ -477,7 +492,8 @@ def _em_run(
     ms_delta_zero = delta_zero if constraint_each_iter else False
 
     # --- Init ---
-    R_init = _initialize_kmeans(Z, K, seed=init_seed)
+    init = _initialize_blocks if start == "blocks" else _initialize_kmeans
+    R_init = init(Z, K, seed=init_seed)
     (F_list, b_list, SigW_list, P, pi0, mu_z0_list, Sigma_z0_list) = _initialize_params_from_R(
         R_init, Z, K, q, s, ms_constraint, ms_delta_zero
     )
@@ -699,10 +715,11 @@ def fit_semi_supervised(
         If True, apply ``constraint`` and ``delta_zero`` at *every* M-step.
         If False (default), EM runs unconstrained and each regime is refitted
         **once** under the constraint, with the final posteriors as weights.
-    n_inits  : number of independent EM runs from different k-means seeds.
+    n_inits  : number of independent EM runs; they start in turn from random blocks
+               of steps and from k-means (see the module docstring).  Use at least 2.
     max_iter : maximum EM iterations per run.
     tol      : convergence threshold on |Δ log L|.
-    seed     : base random seed (different k-means seeds are derived from it).
+    seed     : base random seed (the seed of each run is derived from it).
     verbose  : print per-iteration log-likelihood.
 
     Returns
@@ -750,6 +767,7 @@ def fit_semi_supervised(
                 tol,
                 verbose,
                 constraint_each_iter=constraint_each_iter,
+                start="kmeans" if run % 2 else "blocks",
             )
         except (np.linalg.LinAlgError, ValueError) as exc:
             _log.warning("EM run %d failed (%s) — skipping.", run + 1, exc)
@@ -772,6 +790,13 @@ def fit_semi_supervised(
             "the data stand in for an estimate. Lower K or give more data.",
             best_info["n_unfitted"],
             K,
+        )
+
+    if not best_info["converged"]:
+        _log.warning(
+            "The best EM run had not converged after %d iterations: its estimate may be far "
+            "from the maximum of the likelihood. Raise max_iter or n_inits.",
+            best_info["n_iter"],
         )
 
     # Canonical regime ordering
@@ -799,13 +824,15 @@ def _build_parser() -> argparse.ArgumentParser:
         prog="python -m awesometmc.learning.semi_supervised",
         description=(
             "Estimate a GSS model from (X, Y) data when the regime "
-            "sequence R is unknown.  Uses Baum-Welch EM with k-means "
-            "initialisation and multiple random restarts."
+            "sequence R is unknown.  Uses Baum-Welch EM with multiple "
+            "random restarts."
         ),
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     p.add_argument(
-        "csv", metavar="CSV", help="Path to the CSV (the 'r' column is ignored if present)."
+        "csv",
+        metavar="CSV",
+        help="Path to the CSV (columns n, x_0, …, y_0, …; a column r is ignored).",
     )
     p.add_argument("-K", "--K", type=int, required=True, metavar="K", help="Number of regimes.")
     p.add_argument(
@@ -840,13 +867,13 @@ def _build_parser() -> argparse.ArgumentParser:
         type=int,
         default=None,
         metavar="SEED",
-        help="Base random seed for k-means restarts.",
+        help="Base random seed of the restarts.",
     )
     p.add_argument(
         "--output",
         default=None,
         metavar="PATH",
-        help="Output .py file (default: awesometmc/models/<auto>.py).",
+        help="Output .py file (default: <model name>.py in the current directory).",
     )
     p.add_argument(
         "--model-name",
@@ -874,9 +901,8 @@ def main() -> None:
         print(f"Error: CSV not found: {csv_path}", file=sys.stderr)
         sys.exit(1)
 
-    # _read_csv returns rs too — we ignore it here
     try:
-        _, xs, ys, _, q, s = _read_csv(csv_path)
+        _, xs, ys, _, q, s = _read_csv(csv_path, need_r=False)
     except ValueError as exc:
         print(f"Error reading CSV: {exc}", file=sys.stderr)
         sys.exit(1)
@@ -885,6 +911,7 @@ def main() -> None:
     K = args.K
     if args.verbose:
         print(f"Data: N={N}, q={q}, s={s}, K={K}")
+    out_path = _output_path(args, f"model_em_K{K}_q{q}_s{s}")
 
     try:
         params, info = fit_semi_supervised(
@@ -912,48 +939,14 @@ def main() -> None:
     )
     print(f"All log Ls     : {[f'{x:.2f}' for x in info['all_log_liks']]}")
 
-    # --- Resolve output path / class name ---
-    # Stem precedence: --model-name > --output stem > auto
-    if args.model_name is not None:
-        stem = pathlib.Path(args.model_name).stem
-    elif args.output is not None:
-        stem = pathlib.Path(args.output).stem
-    else:
-        stem = f"model_em_K{K}_q{q}_s{s}"
-    class_name = _class_name_from_stem(stem)
-
-    if args.output is not None:
-        out_path = pathlib.Path(args.output).resolve()
-    else:
-        models_dir = pathlib.Path(__file__).resolve().parent.parent / "models"
-        models_dir.mkdir(parents=True, exist_ok=True)
-        out_path = models_dir / f"{stem}.py"
-
-    code = _generate_model_code(
-        params=params,
-        class_name=class_name,
-        file_stem=stem,
-        source_csv=str(csv_path),
-        constraint=args.constraint,
-        delta_zero=args.delta_zero,
+    _save_model(
+        params,
+        args,
+        out_path,
+        csv_path,
+        em_note=f"(semi-supervised EM, K={K}, log L={info['best_log_lik']:.4f}, "
+        f"{info['best_n_iter']} iters)",
     )
-    # Insert an EM-specific note at the top of the docstring
-    em_note = (
-        f"  (semi-supervised EM, K={K}, "
-        f"log L={info['best_log_lik']:.4f}, "
-        f"{info['best_n_iter']} iters)"
-    )
-    code = code.replace(
-        "Estimated by supervised OLS from fully-observed (R,X,Y) data.",
-        f"Estimated by Baum-Welch EM from (X,Y) data — R hidden.{em_note}",
-    )
-
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(code, encoding="utf-8")
-
-    print(f"\nModel saved   : {out_path}")
-    print(f"Class name    : {class_name}")
-    print(f"Use with      : awesometmc-simulate --model {stem} -N 1000 --seed 42")
 
 
 if __name__ == "__main__":
