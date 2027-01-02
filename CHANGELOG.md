@@ -7,7 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Minor findings of the 2027-01 audit. Results on ordinary data do not change.
+## [4.4.0] — 2027-01-02
+
+Minor findings of the 2027-01 audit, and diagnostics of the models fitted to the river data of the TAC paper. On
+ordinary data the filters and smoothers give the same results as in 4.3.0. **Behaviour that changes:**
+`fit_supervised` refuses a regime with too few transitions; the estimates of `fit_semi_supervised` with
+`constraint_each_iter=True` can change; NaN and infinite parameters are refused; the `square` input starts at +1.
 
 ### Added
 - **`python -m awesometmc.experiments.tac_rivers diagnostics`** (TAC paper, Section V-D): transition log-density per
