@@ -18,6 +18,15 @@ a single-regime THGMSM (Kalman filter); the static regression of X_n on (Y_n, u_
 Scores on the test years: RMSE of X (log units), log-likelihood of Y per sample, accuracy of the MAP
 regime; 95% intervals by a paired moving-block bootstrap (blocks of 8 days).
 
+Case ``diagnostics`` (exp_d_diagnostics.json): which model describes the transitions best, with the input.
+Per reach and split: conditional autoregression A_k - M_k C_k of the fitted THGMSM; log-density of
+(x_{n+1}, y_{n+1}) given (x_n, y_n, r_{n+1}) and the input, per training step, in the three families;
+lag-one correlation of the residuals of X_{n+1} given (X_n, Y_n, Y_{n+1}, u_n, r_{n+1}) in the fitted
+THGMSM (0 if the model is exact); RMSE of the filters on N_SIM data sets simulated from the fitted
+THGMSM (same input and lengths), the models being fitted again on the simulated training years.
+
+Run:  python -m awesometmc.experiments.tac_rivers [d|diagnostics]
+
 Data: U.S. Geological Survey, National Water Information System, instantaneous discharge (parameter
 00060), doi:10.5066/F7P55KJN, public domain. The hourly means used here are cached in
 ``data/real/rivers/<site>.csv.gz`` (UTC); without the cache they are downloaded from
@@ -30,6 +39,7 @@ import gzip
 import hashlib
 import io
 import json
+import sys
 import urllib.request
 from pathlib import Path
 
@@ -47,6 +57,7 @@ MIN_LEN = 20  # minimal length of a contiguous run of complete samples
 N_PART = 500
 BLOCK_DAYS = 8
 N_BOOT = 2000
+N_SIM = 5  # simulated data sets per case (diagnostics)
 AMAX = 0.99
 
 REACHES = {
@@ -507,6 +518,96 @@ def exp_d(out: Path, cache: Path = CACHE):
     return res
 
 
+# ----------------------------------------------------------------------------- diagnostics
+def residuals(reg, s):
+    """Residuals of a labelled sequence under the transitions ``reg``, and their variances.
+
+    Returns e_y = y' - E[y' | x, y, u, r'], e_x = x' - E[x' | x, y, y', u, r'] and their variances, for
+    n = 2, ..., N.
+    """
+    x, y, u, r = s["x"][:-1], s["y"][:-1], s["u"][1:], s["r"][1:]
+    g = lambda key: np.array([R[key] for R in reg])[r]  # noqa: E731
+    ey = s["y"][1:] - g("c") * x - g("d") * y - np.sum(g("ly") * u, axis=1)
+    M = g("rho") / g("sv")
+    ex = s["x"][1:] - g("a") * x - g("b") * y - np.sum(g("lx") * u, axis=1) - M * ey
+    return ey, ex, g("sv"), g("su") - M * g("rho")
+
+
+def transition_loglik(reg, seqs):
+    """Mean log p(x', y' | x, y, u, r') per step."""
+    L = [_lognorm(ey, 0.0, vy) + _lognorm(ex, 0.0, vx) for ey, ex, vy, vx in
+         (residuals(reg, s) for s in seqs)]  # fmt: skip
+    return float(np.concatenate(L).mean())
+
+
+def residual_correlation(reg, seqs):
+    """Lag-one correlation of the residuals of X (pairs inside a sequence only)."""
+    E = [residuals(reg, s)[1] for s in seqs]
+    return float(sum(e[1:] @ e[:-1] for e in E) / sum(e @ e for e in E))
+
+
+def simulate(m, seqs, rng):
+    """Sequences drawn from the THGMSM ``m``, with the inputs and the lengths of ``seqs``."""
+    chol = [np.linalg.cholesky([[R["su"], R["rho"]], [R["rho"], R["sv"]]]) for R in m["reg"]]
+    cum = np.cumsum(m["P"], axis=1)
+    out = []
+    for s in seqs:
+        u, N = s["u"], len(s["x"])
+        r, z = np.empty(N, int), rng.standard_normal((N, 2))
+        v = rng.random(N)
+        r[0] = np.searchsorted(np.cumsum(m["p1"])[:-1], v[0])
+        z[0] = np.linalg.cholesky(m["reg"][r[0]]["S1"]) @ z[0]
+        for n in range(1, N):
+            r[n] = np.searchsorted(cum[r[n - 1], :-1], v[n])
+            R = m["reg"][r[n]]
+            x, y = z[n - 1]
+            mean = [
+                R["a"] * x + R["b"] * y + R["lx"] @ u[n],
+                R["c"] * x + R["d"] * y + R["ly"] @ u[n],
+            ]
+            z[n] = mean + chol[r[n]] @ z[n]
+        out.append(dict(x=z[:, 0], y=z[:, 1], u=u, r=r))
+    return out
+
+
+def exp_d_diagnostics(out: Path, cache: Path = CACHE):
+    rows = []
+    for reach in REACHES:
+        for split in SPLITS:
+            d, trm, _ = build_frame(reach, split, cache)
+            cols = ["x", "y", "trib"]
+            mu, sd = d.loc[trm, cols].mean(), d.loc[trm, cols].std()
+            train, test = sequences(d, trm, mu, sd, True), sequences(d, ~trm, mu, sd, True)
+            m = fit(train, 2)
+            G = m["thgmsm"]
+            sims = []
+            for k in range(N_SIM):
+                rng = np.random.default_rng(k)
+                tr, te = simulate(G, train, rng), simulate(G, test, rng)
+                res, _ = run_filters(tr, te, sd["x"], sd["y"])
+                sims.append({f: float(np.sqrt(v["se"].mean())) for f, v in res.items()})
+            row = dict(
+                reach=reach,
+                split=split,
+                a_minus_Mc=[float(R["a"] - R["rho"] / R["sv"] * R["c"]) for R in G["reg"]],
+                loglik_transition={f: transition_loglik(m[f]["reg"], train) for f in m},
+                residual_corr=residual_correlation(G["reg"], train),
+                rmse_simulated={f: [s[f] for s in sims] for f in FILTERS},
+            )
+            rows.append(row)
+            print(
+                f"{reach:11s} {split} A-MC {np.round(row['a_minus_Mc'], 3)}"
+                f" | log p(x',y'|.) { ({f: round(v, 2) for f, v in row['loglik_transition'].items()}) }"
+                f" | residual corr. {row['residual_corr']:.2f} | simulated RMSE: "
+                + "  ".join(f"{f} {np.mean(v):.4f}" for f, v in row["rmse_simulated"].items()),
+                flush=True,
+            )
+    out.mkdir(parents=True, exist_ok=True)
+    res = dict(n_sim=N_SIM, n_part=N_PART, rows=rows, data_sha256=data_fingerprint(cache))
+    (out / "exp_d_diagnostics.json").write_text(json.dumps(res, indent=1))
+    return res
+
+
 def _trace(d, trm, mu, sd):
     """Exact CGOMSM1 / CGOMSM2 estimates (with input) around the largest flood of the test years."""
     train = sequences(d, trm, mu, sd, True)
@@ -609,4 +710,5 @@ def _plot_d(res, path):
 
 
 if __name__ == "__main__":
-    exp_d(Path("results/tac_simulations"))
+    which = sys.argv[1] if len(sys.argv) > 1 else "d"
+    {"d": exp_d, "diagnostics": exp_d_diagnostics}[which](Path("results/tac_simulations"))

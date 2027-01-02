@@ -8,6 +8,7 @@ Checks of ``awesometmc/experiments/tac_rivers.py`` (Section V-D of the IEEE TAC 
   paths (means, log-likelihood increments) and against ``tac_simulations.cgo_filter_c``;
 * the RBPF with one regime against the Kalman filter;
 * the fits (family constraints, |A_k| <= amax for the constrained CGOMSM1);
+* the diagnostics (residuals, transition density, simulation) under a known model;
 * the parsing of the USGS RDB format (time zones) and the frame built from the cached data.
 """
 
@@ -85,6 +86,52 @@ def test_fits_satisfy_the_family_constraints():
     mc = R.fit(seqs, 2, amax=0.1)
     assert all(abs(Q["a"]) <= 0.1 + 1e-12 for Q in mc["cgomsm1"]["reg"])
     np.testing.assert_allclose(m["thgmsm"]["P"], mc["thgmsm"]["P"])
+
+
+def test_diagnostics_on_data_simulated_from_a_known_model():
+    """Under the model the residuals are white with the stated variances; the THGMSM fits best."""
+    rng = np.random.default_rng(8)
+    G = _random_c_model(rng, 2, "thgmsm")
+    u = np.c_[rng.normal(size=20_000), np.ones(20_000)]
+    (s,) = R.simulate(G, [dict(x=u[:, 0], u=u)], rng)
+    ey, ex, vy, vx = R.residuals(G["reg"], s)
+    for e, v in ((ey, vy), (ex, vx)):
+        assert np.mean(e**2 / v) == pytest.approx(1.0, abs=0.04)
+    assert np.mean(ex * ey / np.sqrt(vx * vy)) == pytest.approx(0.0, abs=0.03)
+    assert R.residual_correlation(G["reg"], [s]) == pytest.approx(0.0, abs=0.03)
+    P = np.array([[np.mean(s["r"][1:][s["r"][:-1] == j] == k) for k in (0, 1)] for j in (0, 1)])
+    np.testing.assert_allclose(P, G["P"], atol=0.03)
+    m = R.fit([s], 2)
+    ll = {f: R.transition_loglik(m[f]["reg"], [s]) for f in m}
+    assert ll["thgmsm"] >= max(ll["cgomsm1"], ll["cgomsm2"])
+    # log p(x', y' | .) is the bivariate Gaussian density
+    from scipy.stats import multivariate_normal
+
+    n, Q = 7, G["reg"][s["r"][7]]
+    z = np.array([s["x"][n - 1], s["y"][n - 1]])
+    mean = [
+        Q["a"] * z[0] + Q["b"] * z[1] + Q["lx"] @ u[n],
+        Q["c"] * z[0] + Q["d"] * z[1] + Q["ly"] @ u[n],
+    ]
+    want = multivariate_normal.logpdf(
+        [s["x"][n], s["y"][n]], mean, [[Q["su"], Q["rho"]], [Q["rho"], Q["sv"]]]
+    )
+    one = {k: v[n - 1 : n + 1] for k, v in s.items()}
+    assert R.transition_loglik(G["reg"], [one]) == pytest.approx(want, abs=1e-10)
+
+
+@pytest.mark.skipif(not (R.CACHE / "01576000.csv.gz").exists(), reason="no cached USGS data")
+def test_case_diagnostics_writes_results(tmp_path, monkeypatch):
+    monkeypatch.setattr(R, "REACHES", {"Susquehanna": R.REACHES["Susquehanna"]})
+    monkeypatch.setattr(R, "SPLITS", {"A": R.SPLITS["A"]})
+    monkeypatch.setattr(R, "N_SIM", 1)
+    monkeypatch.setattr(R, "N_PART", 50)
+    (row,) = R.exp_d_diagnostics(tmp_path)["rows"]
+    assert (tmp_path / "exp_d_diagnostics.json").exists()
+    np.testing.assert_allclose(row["a_minus_Mc"], [0.923, 0.965], atol=1e-3)
+    ll = row["loglik_transition"]
+    np.testing.assert_allclose([ll["cgomsm1"], ll["cgomsm2"]], [5.02, 3.80], atol=0.01)
+    assert row["residual_corr"] == pytest.approx(0.45, abs=0.01)
 
 
 def test_parse_rdb_converts_to_utc():
