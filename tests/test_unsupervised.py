@@ -8,7 +8,8 @@ Guards for the Y-only exact EM on the ``{C≡0}`` family
 - T1: the E-step posteriors equal the exact Kᴺ path-enumeration posteriors;
 - T2: the EM iterates are identical when the E-step is swapped for the exact
   enumeration one — this EM *is* the exact EM;
-- T3: the observed-chain likelihood climbs monotonically;
+- T3: the conditional likelihood log p(y_{2:N} | y_1) never decreases, short
+  records and random starts included;
 - T4: the state block is a strict nuisance (Y-likelihood flat in it);
 - recovery of contrasted chain parameters from a long record.
 """
@@ -16,11 +17,14 @@ Guards for the Y-only exact EM on the ``{C≡0}`` family
 from __future__ import annotations
 
 import numpy as np
+from scipy.stats import norm
 
+from awesometmc.classes.GSSParams import GSSParams
 from awesometmc.classes.GSSSimulator import GSSSimulator
 from awesometmc.experiments.cns_exactness import _params
 from awesometmc.experiments.reference_filters import imm_filter
 from awesometmc.experiments.reference_smoothers import exact_mixture_smoother
+from awesometmc.experiments.smoothing_exactness import _em_loglik
 from awesometmc.filter.gss_smoother import chain_log_likelihood
 from awesometmc.learning.unsupervised import (
     _estep,
@@ -51,10 +55,22 @@ def _data(params, N, seed):
     return np.array(ys)
 
 
-def _exact_estep(theta, ys_):
+OMEGA = np.array([0.3, 0.7])
+
+
+def _given_y1(theta, omega):
+    """The chain with p(r_1 | y_1) = omega: same law of Y_1 in every regime."""
+    g = c0_chain_to_gss(*theta)
+    return GSSParams(
+        K=g.K, q=g.q, s=g.s, P=g.P, f_matrix=g.f_matrix, noise_cov=g.noise_cov, pi0=omega,
+        mu_z0_list=[np.zeros((g.q + g.s, 1))] * g.K, Sigma_z0_list=[np.eye(g.q + g.s)] * g.K,
+        b_list=[g.b(k) for k in range(g.K)],
+    )  # fmt: skip
+
+
+def _exact_estep(theta, omega, ys_):
     """E-step by Kᴺ path enumeration, via the reference smoother."""
-    gss = c0_chain_to_gss(*theta)
-    _, _, pi, pi_pair = exact_mixture_smoother(gss, ys_)
+    _, _, pi, pi_pair = exact_mixture_smoother(_given_y1(theta, omega), ys_)
     return pi, pi_pair
 
 
@@ -62,12 +78,13 @@ def test_estep_posteriors_match_exact():
     gss = c0_chain_to_gss(*TRUE)
     for seed in (100, 101, 102):
         ys = _data(gss, 10, seed)
-        gamma, xi, ll = _estep(ys.reshape(-1, 1), *TRUE)
-        pi_ex, pair_ex = _exact_estep(TRUE, ys)
+        gamma, xi, ll = _estep(ys.reshape(-1, 1), OMEGA, *TRUE)
+        pi_ex, pair_ex = _exact_estep(TRUE, OMEGA, ys)
         assert np.max(np.abs(gamma - pi_ex)) < 1e-9
         assert np.max(np.abs(xi - pair_ex)) < 1e-9
-        # and the E-step likelihood is the chain likelihood
-        assert abs(ll - chain_log_likelihood(gss, ys, kernel="c0")) < 1e-8
+        # and the E-step likelihood is log p(y_{1:N}) - log p(y_1)
+        full = chain_log_likelihood(_given_y1(TRUE, OMEGA), ys, kernel="c0")
+        assert abs(ll - (full - norm.logpdf(ys[0].item()))) < 1e-8
 
 
 def test_em_iterates_match_exact_estep():
@@ -76,11 +93,13 @@ def test_em_iterates_match_exact_estep():
     ys = _data(gss, 10, seed=100)
     ys_ = ys.reshape(-1, 1)
     th_fast, th_exact = START, START
+    om_fast = om_exact = OMEGA
     for _ in range(4):
-        g_f, x_f, _ = _estep(ys_, *th_fast)
-        th_fast = _mstep(ys_, g_f, x_f, th_fast)
-        g_e, x_e = _exact_estep(th_exact, ys)
-        th_exact = _mstep(ys_, g_e, x_e, th_exact)
+        g_f, x_f, _ = _estep(ys_, om_fast, *th_fast)
+        om_fast, th_fast = g_f[0], _mstep(ys_, g_f, x_f, th_fast)
+        g_e, x_e = _exact_estep(th_exact, om_exact, ys)
+        om_exact, th_exact = g_e[0], _mstep(ys_, g_e, x_e, th_exact)
+        assert np.max(np.abs(om_fast - om_exact)) < 1e-9
         gap = max(
             float(np.max(np.abs(np.asarray(a) - np.asarray(b))))
             for pa, pb in zip(th_fast, th_exact)
@@ -95,6 +114,26 @@ def test_loglik_monotone():
     res = fit_em_c0(ys, K=2, theta0=START, max_iter=25, tol=0.0)
     assert len(res.log_liks) == 25
     assert np.min(np.diff(res.log_liks)) > -1e-8
+
+
+def test_loglik_monotone_on_short_records_and_random_starts():
+    """With the stationary initial law log L fell from -11.868 to -55.945 in one
+    iteration on the record (N = 10, seed 4) started at START."""
+    gss = c0_chain_to_gss(*TRUE)
+    rng = np.random.default_rng(0)
+    for N in (10, 20, 50):
+        for seed in range(15):
+            ys = _data(gss, N, seed)
+            p = rng.uniform(0.05, 0.95, (2, 1))
+            rand = (
+                np.hstack([p, 1 - p]),
+                list(rng.uniform(-0.9, 1.1, (2, 1, 1))),
+                list(rng.normal(0, 1, (2, 1, 1))),
+                list(rng.uniform(0.1, 1, (2, 1, 1))),
+            )
+            for start in (START, rand):
+                ll = np.array(_em_loglik("free", ys, start, 20)[0])
+                assert np.min(np.diff(ll) / (1 + np.abs(ll[1:]))) > -1e-9
 
 
 def test_state_block_is_nuisance():
@@ -147,7 +186,7 @@ def test_result_contract():
     assert res.params.K == 2 and res.params.s == 1
     assert all(float(v) > 0 for v in np.ravel(res.SV))
     assert len(res.log_liks) == res.n_iter
-    # the embedded GSSParams reproduces the fitted chain likelihood
-    ll_embed = chain_log_likelihood(res.params, ys, kernel="c0")
-    g, x, ll_direct = _estep(ys.reshape(-1, 1), res.P, res.D, res.bY, res.SV)
-    assert abs(ll_embed - ll_direct) < 1e-8
+    assert np.isclose(res.omega.sum(), 1.0) and np.all(res.omega >= 0)
+    # one more E-step from the result continues the likelihood sequence
+    _, _, ll = _estep(ys.reshape(-1, 1), res.omega, res.P, res.D, res.bY, res.SV)
+    assert ll >= res.log_liks[-1] - 1e-9

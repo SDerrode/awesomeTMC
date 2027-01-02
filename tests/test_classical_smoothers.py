@@ -28,6 +28,7 @@ from awesometmc.experiments.reference_filters import exact_mixture_filter
 from awesometmc.experiments.smoothing_exactness import (
     collapsed_rts_smoother,
     exact_path_smoother,
+    exact_regime_smoother,
     fixed_lag_collapsed_smoother,
     imm_pair_bank,
     k2_embedding,
@@ -47,6 +48,19 @@ TOL = 1e-12
 def _record(params, seed=0):
     _, _, ys = _simulate(params, N, seed=SEED0 + seed)
     return ys
+
+
+def test_forbidden_transitions_stay_forbidden():
+    """k2_embedding has zeros in P: with log(P + 1e-300) an outlier made forbidden
+    paths win, and the smoothed regimes were wrong by 1.0."""
+    p = slaved_init(random_family_params(np.random.default_rng(0), 2, 2, 1, "AB"))
+    p2 = k2_embedding(p)
+    assert (p2.P == 0).sum() == 8
+    ys = _record(p)
+    ys[3] = 100.0
+    gam, gam2 = (exact_path_smoother(m, ys)[2] for m in (p, p2))
+    np.testing.assert_allclose(gam2.reshape(-1, 2, 2).sum(axis=1), gam, atol=1e-9)
+    np.testing.assert_allclose(exact_regime_smoother(p2, ys), gam2, atol=1e-9)
 
 
 @pytest.mark.parametrize("make", [lambda: ab_model(0.4), cgo_memory_model])
