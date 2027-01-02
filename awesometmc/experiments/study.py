@@ -35,6 +35,7 @@ from awesometmc.classes.GSSSimulator import GSSSimulator
 from awesometmc.experiments.models_paper import _params_from_dict, get_params
 from awesometmc.experiments.reference_filters import (
     exact_mixture_filter,
+    gpb2_bank,
     gpb2_filter,
     imm_filter,
     oracle_filter,
@@ -709,15 +710,8 @@ def exp_closed_form(outdir: Path) -> dict:
     #     n=1 — the propagation is redundant (this is what ngh_kf exploits).
     M = [params.noise_cov.M(k) for k in range(K)]
     Gam = [params.noise_cov.Gamma(k) for k in range(K)]
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", RuntimeWarning)
-        filt = GSSFilter(params, mode="gpb2")
-        traces = {k: [] for k in range(K)}
-        for y in ys[:60]:
-            filt.step(y.reshape(-1, 1))
-            for k in range(K):
-                Sig = filt._P_z[k] - filt._mu[k] @ filt._mu[k].T
-                traces[k].append(float(Sig[:q, :q].trace()))
+    Ps = gpb2_bank(params, ys[:60])[1]  # (n, K, dim, dim)
+    traces = {k: np.trace(Ps[:, k, :q, :q], axis1=1, axis2=2) for k in range(K)}
 
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(8.4, 3.4))
     for k in range(K):

@@ -50,10 +50,10 @@ from scipy.cluster.vq import kmeans2
 from awesometmc.classes.FMatrix import FMatrix
 from awesometmc.classes.GSSParams import GSSParams
 from awesometmc.classes.NoiseCovariance import GSSNoiseCovariance
-from awesometmc.filter.gss_filter import _log0
+from awesometmc.filter.gss_filter import _log0, _stationary_moments
 from awesometmc.filter.gss_smoother import _forward_backward
 from awesometmc.learning.semi_supervised import _log_mvn_batch
-from awesometmc.learning.supervised import _nearest_spd
+from awesometmc.learning.supervised import _nearest_spd, _wls
 
 __all__ = ["fit_em_c0", "c0_chain_to_gss", "EMC0Result"]
 
@@ -113,44 +113,25 @@ def _stationary_pi(P: np.ndarray) -> np.ndarray:
     return pi / pi.sum()
 
 
-def _chain_stationary(P, D, bY, SV, n_iter: int = 1000, tol: float = 1e-13):
+def _chain_stationary(P, D, bY, SV):
     """Per-regime stationary moments of the switching AR(1) Y-chain.
 
-    Returns ``(pi (K,), muY (K,s,1), SigY (K,s,s))`` — the fixed point of the
-    time-reversed moment recursion (weights p(r_n = j | r_{n+1} = k)).
+    Returns ``(pi (K,), muY (K,s,1), SigY (K,s,s))``; the moments are NaN when the
+    chain has no stationary law.
     """
     K = P.shape[0]
-    s = D[0].shape[0]
     pi = _stationary_pi(P)
     W = np.zeros((K, K))  # W[j, k] = p(r_n = j | r_{n+1} = k)
     for k in range(K):
         col = pi * P[:, k]
         tot = col.sum()
         W[:, k] = col / tot if tot > 0 else pi
-    m = np.zeros((K, s, 1))
-    S = np.stack([SV[k].copy() for k in range(K)])  # uncentred second moments
-    for _ in range(n_iter):
-        m_new = np.zeros_like(m)
-        S_new = np.zeros_like(S)
-        for k in range(K):
-            mbar = sum(W[j, k] * m[j] for j in range(K))
-            Sbar = sum(W[j, k] * S[j] for j in range(K))
-            m_new[k] = D[k] @ mbar + bY[k]
-            S_new[k] = (
-                D[k] @ Sbar @ D[k].T
-                + D[k] @ mbar @ bY[k].T
-                + bY[k] @ mbar.T @ D[k].T
-                + bY[k] @ bY[k].T
-                + SV[k]
-            )
-        delta = max(np.max(np.abs(m_new - m)), np.max(np.abs(S_new - S)))
-        m, S = m_new, S_new
-        if delta < tol:
-            break
-    else:
-        _log.warning("chain stationary moments: fixed point not reached (delta=%.2e)", delta)
-    SigY = np.stack([0.5 * ((S[k] - m[k] @ m[k].T) + (S[k] - m[k] @ m[k].T).T) for k in range(K)])
-    return pi, m, SigY
+    SV = np.array(SV, dtype=float)
+    D, bY = np.array(D, dtype=float), np.array(bY, dtype=float)
+    _, m, S = _stationary_moments(W, D, bY.reshape(K, -1), SV)
+    if m is None:
+        return pi, np.full(bY.shape, np.nan), np.full(SV.shape, np.nan)
+    return pi, m[..., None], S
 
 
 # ---------------------------------------------------------------------------
@@ -183,18 +164,14 @@ def _mstep(ys_, gamma, xi, prev):
     D = [np.array(D_prev[k], dtype=float, copy=True) for k in range(K)]
     bY = [np.array(bY_prev[k], dtype=float, copy=True) for k in range(K)]
     SV = [np.array(SV_prev[k], dtype=float, copy=True) for k in range(K)]
-    X = np.hstack([ys_[:-1], np.ones((ys_.shape[0] - 1, 1))])  # (N-1, s+1)
     for k in range(K):
         w = xi[:, :, k].sum(axis=1)  # arrival weight of regime k at n+1
         tot = float(w.sum())
         if tot <= _WEIGHT_FLOOR:
             continue
-        sw = np.sqrt(w)[:, None]
-        Theta, *_ = np.linalg.lstsq(sw * X, sw * ys_[1:], rcond=None)  # (s+1, s)
-        D[k] = Theta[:s].T
-        bY[k] = Theta[s].reshape(s, 1)
-        resid = ys_[1:] - X @ Theta
-        SV[k] = _nearest_spd((resid * w[:, None]).T @ resid / tot)
+        D[k], b, cov = _wls(ys_[:-1], ys_[1:], w)
+        bY[k] = b.reshape(s, 1)
+        SV[k] = _nearest_spd(cov)
     return P, D, bY, SV
 
 
@@ -211,7 +188,8 @@ def _kmeans_init(ys_, K, seed):
         _, labels = kmeans2(feats, K, minit="++", seed=seed + attempt)
         if len(np.unique(labels)) == K:
             break
-    labels = np.concatenate([labels, labels[-1:]])  # length N
+    # the label of (y_n, y_{n+1}) is the regime of the transition, i.e. r_{n+1}
+    labels = np.concatenate([labels[:1], labels])  # length N
     gamma = np.zeros((N, K))
     gamma[np.arange(N), labels] = 1.0
     xi = np.zeros((N - 1, K, K))
@@ -234,11 +212,15 @@ def c0_chain_to_gss(P, D, bY, SV, q: int = 1) -> GSSParams:
 
     The state block is a **declared nuisance** (A = B = 0, b^X = 0, Σ_U = I_q,
     Δ = 0): any choice leaves the Y-likelihood unchanged. The initial law is
-    the stationary one (X ⊥ Y at the nuisance block).
+    the stationary one (X ⊥ Y at the nuisance block), or N(b^Y, Σ_V) if the chain
+    has none.
     """
     K = P.shape[0]
     s = D[0].shape[0]
-    pi, muY, SigY = _chain_stationary(P, D, bY, SV)
+    _, muY, SigY = _chain_stationary(P, D, bY, SV)
+    if np.isnan(muY).any():
+        _log.warning("the fitted chain has no stationary law: initial law set to N(b^Y, Sigma_V).")
+        muY, SigY = np.array(bY, dtype=float).reshape(muY.shape), np.array(SV, dtype=float)
     fm = FMatrix(
         K,
         q,

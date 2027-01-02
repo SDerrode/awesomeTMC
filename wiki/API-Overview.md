@@ -195,12 +195,13 @@ ready for `GSSParams`.
 Baum-Welch EM with k-means initialisation and multi-start. Returns
 `(params_dict, info_dict)` where `info_dict` contains
 `best_log_lik`, `all_log_liks`, `log_lik_history`, `best_n_iter`,
-`best_converged`.
+`best_converged`. The likelihoods are those of the models returned;
+`log_lik_history` is that of the EM iterates.
 
 With `constraint='ab'`, each regime is refitted under the constraint at the end
 of an unconstrained EM; set `constraint_each_iter=True` to apply it at every
 M-step instead (the constraint then holds throughout, and the log-likelihood
-stays non-decreasing).
+is non-decreasing from the second iteration on).
 
 ## Utilities
 

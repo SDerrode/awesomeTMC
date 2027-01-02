@@ -439,12 +439,12 @@ of the K<sup>N</sup> regime paths.
 
 ```bash
 # from the repo root, inside the project venv
-python -m awesometmc.experiments.cns_exactness      # experiments E1–E11, printed as the paper's tables
+python -m awesometmc.experiments.cns_exactness      # experiments E1–E12, printed as the paper's tables
 python -m awesometmc.experiments.make_cns_figures   # the two figures, written to manuscrits/papiers/CNS-exactness/figures/
 ```
 
-`cns_exactness.py` runs eleven experiments (N = 10 time steps, 100 seeds off the
-domains). They check each exactness domain at machine precision, the bias off each
+`cns_exactness.py` runs twelve experiments (N = 10 time steps, 100 seeds off the
+domains; 1000 seeds for the time profiles E4). They check each exactness domain at machine precision, the bias off each
 domain, the sharpness of the non-degeneracy assumption (G), and the (R, Y)-Markov class.
 The module docstring lists them; the blocks, switching probabilities and seeds of every
 model are printed with the results.

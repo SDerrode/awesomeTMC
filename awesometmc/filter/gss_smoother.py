@@ -61,15 +61,23 @@ All smoothers are batch functions on ``(params, ys)`` mirroring
 :mod:`awesometmc.experiments.reference_filters`; the observation model is the exact
 read-out ``Y_n = H Z_n`` with ``H = [0, I_s]``. The first time slice uses the
 initial per-regime law (no stationarity assumption). Exogenous inputs are not
-supported: a model with ``params.p > 0`` raises a ``ValueError``.
+supported: a model with ``params.p > 0`` raises a ``ValueError``. Off its family, a
+smoother still runs but emits a ``RuntimeWarning``.
 """
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 
 from awesometmc.classes.PairGSSParams import PairGSSParams
-from awesometmc.filter.gss_filter import _log0
+from awesometmc.filter.gss_filter import AB_TOL, CGO_TOL, _log0
+from awesometmc.utils.ab_constraint import (
+    ab_residual_max,
+    channel_size,
+    compute_ab_block_residuals,
+)
 
 __all__ = [
     "regime_smoother",
@@ -91,6 +99,40 @@ def _reject_inputs(params) -> None:
     if params.p > 0:
         raise ValueError(
             f"the smoothers do not support exogenous inputs (the model has p = {params.p})."
+        )
+
+
+def _warn_off_family(params, kernel: str) -> None:
+    """RuntimeWarning when the model is not in the family on which ``kernel`` is exact
+    (same residuals and tolerances as ``GSSFilter``)."""
+    K, q = params.K, params.q
+    if kernel == "c0":
+        name, tol = "C = 0", CGO_TOL
+        if isinstance(params, PairGSSParams):
+            pairs = np.argwhere(params.P > 0.0)  # an impossible pair plays no part
+            blocks = [(params.F(j, k), params.Sigma_W(j, k)) for j, k in pairs]
+        else:
+            blocks = [(params.f_matrix.F(k), params.noise_cov.Sigma_W(k)) for k in range(K)]
+        resid = max(channel_size(F, SW, q) for F, SW in blocks)
+    elif kernel == "ab":
+        name, tol = "A = M C and B = M D (the AB constraint)", AB_TOL
+        resid = ab_residual_max(params)[0]
+    else:
+        name, tol = "A = M C", AB_TOL
+        fm, nc = params.f_matrix, params.noise_cov
+        resid = max(
+            float(np.linalg.norm(compute_ab_block_residuals(
+                fm.A(k), fm.B(k), fm.C(k), fm.D(k), nc.Delta(k), nc.Sigma_V(k),
+                relative=True, SU=nc.Sigma_U(k),
+            )[0]))
+            for k in range(K)
+        )  # fmt: skip
+    if resid > tol:
+        warnings.warn(
+            f"this smoother is exact only when {name} at every regime; the model has a "
+            f"relative residual of {resid:.3g}: the result is an approximation.",
+            RuntimeWarning,
+            stacklevel=3,
         )
 
 
@@ -441,6 +483,7 @@ def regime_smoother(params, ys, kernel: str = "ab"):
         gamma = np.exp(la - _logsumexp(la))[None, :]
         gamma /= gamma.sum()
         return gamma, log_ker, _logsumexp(la)
+    _warn_off_family(params, kernel)
     return _forward_backward(la, log_ker)
 
 
@@ -456,15 +499,14 @@ def chain_log_likelihood(params, ys, kernel: str = "ab"):
     la, log_ker = _build_chain(params, ys_, kernel)
     if ys_.shape[0] == 1:
         return _logsumexp(la)
-    lse0 = _logsumexp(la)
-    log_lik = lse0
-    alpha = np.exp(la - lse0)
-    for n in range(log_ker.shape[0]):
-        m = float(log_ker[n].max())
-        v = alpha @ np.exp(log_ker[n] - m)
-        cn = float(v.sum())
-        alpha = v / cn
-        log_lik += np.log(cn) + m
+    _warn_off_family(params, kernel)
+    log_lik = _logsumexp(la)
+    lalpha = la - log_lik
+    for lk in log_ker:  # in log, as in _forward_backward: a forbidden transition is log 0
+        lv = _lse(lalpha[:, None] + lk, axis=0)
+        cn = _logsumexp(lv)
+        lalpha = lv - cn
+        log_lik += cn
     return log_lik
 
 
@@ -553,6 +595,7 @@ def reweight_smoother(params, ys):
         gamma /= gamma.sum()
         log_lik = _logsumexp(la)
     else:
+        _warn_off_family(params, "c0")
         gamma, _, log_lik = _forward_backward(la, _log_kernel_c0(params, ys_))
     E_x, Var_x = _reweight(gamma, xs, Pxs)
     return E_x, Var_x, gamma, log_lik
@@ -580,7 +623,12 @@ def _reweight_smoother_pair(params, ys):
     for n in range(N):
         filt.step(ys_[n])
         _, xs[n], Pxs[n] = filt.regime_summaries()
-    gamma, _, log_lik = regime_smoother(params, ys_, kernel="c0")
+    la, log_ker = _build_chain(params, ys_, "c0")  # GSSFilter has warned if C != 0
+    if N == 1:
+        log_lik = _logsumexp(la)
+        gamma = np.exp(la - log_lik)[None, :]
+    else:
+        gamma, _, log_lik = _forward_backward(la, log_ker)
     E_x, Var_x = _reweight(gamma, xs, Pxs)
     return E_x, Var_x, gamma, log_lik
 
@@ -602,6 +650,7 @@ def constant_gain_smoother(params, ys):
     m0, P0, la = _first_slice(params, ys_)
     if ys_.shape[0] == 1:
         return _single_step_result(params, m0, P0, la)
+    _warn_off_family(params, "ab")
     _, Gam, _ = _slaving(params)
     m_read = _readout_ab(params, ys_, m0)
     return _pair_smoother(params, ys_, m_read, [P0, np.stack(Gam)], la)
@@ -623,6 +672,7 @@ def lag1_constant_gain_smoother(params, ys):
     m0, P0, la = _first_slice(params, ys_)
     if ys_.shape[0] == 1:
         return _single_step_result(params, m0, P0, la)
+    _warn_off_family(params, "lag1")
     _, Gam, _ = _slaving(params)
     m_read = _readout_lag1(params, ys_, m0)
     return _pair_smoother(params, ys_, m_read, [P0, np.stack(Gam)], la)

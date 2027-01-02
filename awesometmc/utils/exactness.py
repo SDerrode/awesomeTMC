@@ -37,7 +37,12 @@ from __future__ import annotations
 import numpy as np
 
 from awesometmc.classes.GSSParams import GSSParams
-from awesometmc.utils.ab_constraint import NGH_MSM_RESID_TOL, REL_SCALE_FLOOR, ab_residual_max
+from awesometmc.utils.ab_constraint import (
+    NGH_MSM_RESID_TOL,
+    REL_SCALE_FLOOR,
+    ab_residual_max,
+    channel_size,
+)
 
 __all__ = [
     "residual_memory",
@@ -102,14 +107,16 @@ def cross_annihilation_residual(
 
 
 def imm_domain_residual(params: GSSParams, *, relative: bool = True) -> float:
-    """Largest ``‖C_r‖_F`` over the regimes (relative to ``‖F_r‖_F``): 0 ⇔ the
+    """Largest ``‖C_r‖_F`` over the regimes (``relative``: in noise units, see
+    :func:`awesometmc.utils.ab_constraint.channel_size`): 0 ⇔ the
     observation is conditionally autonomous ⇔ the order-1 IMM is exact."""
     fm = params.f_matrix
     worst = 0.0
     for r in range(params.K):
-        v = float(np.linalg.norm(fm.C(r), "fro"))
         if relative:
-            v /= max(float(np.linalg.norm(fm.F(r), "fro")), 1e-300)
+            v = channel_size(fm.F(r), params.noise_cov.Sigma_W(r), params.q)
+        else:
+            v = float(np.linalg.norm(fm.C(r), "fro"))
         worst = max(worst, v)
     return worst
 

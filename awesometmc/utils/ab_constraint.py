@@ -98,6 +98,13 @@ NGH_MSM_RESID_TOL = 1e-6
 REL_SCALE_FLOOR = 1e-4
 
 
+def channel_size(F: np.ndarray, SW: np.ndarray, q: int) -> float:
+    """``‖C‖_F sqrt(tr Σ_U / tr Σ_V)``: the size of the block C of ``F`` in noise units.
+    0 ⇔ C = 0, and the value does not depend on the units of X and Y, which a
+    ratio such as ``‖C‖ / ‖F‖`` does."""
+    return float(np.linalg.norm(F[q:, :q]) * np.sqrt(np.trace(SW[:q, :q]) / np.trace(SW[q:, q:])))
+
+
 def _rel_block(R: np.ndarray, X: np.ndarray, X_ab: np.ndarray, floor: float = 0.0) -> np.ndarray:
     """``R / max(‖X‖_F, ‖X_ab‖_F, floor)``; ``R`` itself when this scale is 0."""
     scale = max(float(np.linalg.norm(X, "fro")), float(np.linalg.norm(X_ab, "fro")), floor)

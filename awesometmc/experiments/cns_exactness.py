@@ -9,17 +9,22 @@ E1  IMM realizes the CGOMSM1 exact filter: on a genuine CGOMSM1 (C=0, state
 E2  Slaving-(A)-only models (A=MC, C!=0, B!=MD): GPB2 stays exact (~1e-15)
     while the order-1 IMM drifts, with an error growing with the coupling C.
 E3  Outside {C==0} U {A==MC} (perturb A = MC + eta at C!=0): GPB2 itself is
-    biased, with an error growing as roughly eta^3.
-E4  Time profiles on fast-mixing gauges: off-domain errors settle after a
-    short transient (stationary/transient ratios < 1) -- the degradation is
-    uniform in time, not accumulating.
+    biased, with an error growing as eta^3 for small eta. Second part: near
+    {C==0} with the state memory of E1 retained, the state-mean gap of the IMM
+    and of GPB2 is only of second order in C, the posterior gap of third order.
+E4  Time profiles on fast-mixing gauges: off-domain errors rise over the
+    first few steps, then stay on a plateau (late/early ratios close to 1 over
+    1000 runs) -- they do not accumulate over the horizon tested.
 E5  Mixed-branch models (paper indices: regime 1 has C=0 with memory A_1,
     regime 2 has C_2 != 0 with A_2 = M_2 C_2; the code uses the 0-indexed
     names A0/C1 for the same blocks): each regime passes the per-regime
     disjunction, yet GPB2 is biased as soon as the memory is nonzero -- the
     exactness domain is the union of the two *uniform* families.
-E6  The constant-gain (CGOMSM2) filter: exact on AB, loses half the signal
-    one step off AB (B = MD + 0.15) while GPB2 stays at machine precision.
+E6  The constant-gain (CGOMSM2) filter: exact on AB, off by about a third of
+    the signal one step off AB (B = MD + 0.15) while GPB2 stays at machine
+    precision. Off AB it is run as the paper defines it, with the read-out
+    M_k y + c_k (GSSFilter(mode="ngh_kf") switches there to the stationary
+    regression gains, which is another filter).
 E7  Beyond the scalar two-regime case: a q=2 instance where A=MC genuinely
     constrains the rank, and a K=3 mixed-branch instance of the uniformity
     requirement.
@@ -75,12 +80,14 @@ E4-E7 were shifted down by one.
 Ground truth is the exact K^N mixture filter on short horizons; errors are
 normalized sup-norm deviations of the state mean, state variance and regime
 posterior (median [min,max] over seeds off the domains, max on them).  All
-models are stable (rho(F_r) < 1, asserted).
+models are stable (rho(F_r) < 1 and mean-square stability, both checked).
 
 Run:  python -m awesometmc.experiments.cns_exactness
 """
 
 from __future__ import annotations
+
+import warnings
 
 import numpy as np
 
@@ -88,11 +95,15 @@ from awesometmc.classes.FMatrix import FMatrix
 from awesometmc.classes.GSSParams import GSSParams
 from awesometmc.classes.NoiseCovariance import GSSNoiseCovariance
 from awesometmc.experiments.reference_filters import (
+    _gauss_logpdf,
+    _kalman_exact_y_update_batch,
+    _obs_matrix,
     exact_mixture_filter,
     gpb2_filter,
     imm_filter,
 )
 from awesometmc.experiments.study import _simulate, with_stationary_init
+from awesometmc.filter.gss_filter import GSSFilter
 
 N_STEPS = 10  # exact filter cost is K^N -- keep short
 N_SEEDS = 100
@@ -102,6 +113,21 @@ SEED0 = 100
 # ---------------------------------------------------------------------------
 # model builders (K=2, q=s=1 throughout; scalar blocks wrapped as 1x1)
 # ---------------------------------------------------------------------------
+def _stable_model(params):
+    """``params`` started from its stationary law, after checking that the model is stable:
+    rho(F_r) < 1 in every regime, and mean-square stability of the switching system
+    (spectral radius below 1 of the recursion on the second moments)."""
+    rho = max(np.abs(np.linalg.eigvals(params.f_matrix.F(k))).max() for k in range(params.K))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)  # off AB: only the moments matter here
+        mean_square_stable = GSSFilter(params, mode="ngh_kf")._stationary_ok
+    if not (rho < 1.0 and mean_square_stable):
+        raise ValueError(
+            f"unstable model (rho={rho:.3f}, mean-square stable: {mean_square_stable})"
+        )
+    return with_stationary_init(params)
+
+
 def _params(A, B, C, D, SU, Dt, SV, p_switch, P=None):
     """Assemble a K=2, q=s=1 GSSParams from per-regime scalar block lists.
     ``P`` overrides the symmetric transition matrix built from ``p_switch``."""
@@ -123,23 +149,23 @@ def _params(A, B, C, D, SU, Dt, SV, p_switch, P=None):
         mu_z0_list=[np.zeros((q + s, 1)) for _ in range(K)],
         Sigma_z0_list=[np.eye(q + s) for _ in range(K)],
     )
-    rho = max(max(abs(np.linalg.eigvals(fm.F(k)))) for k in range(K))
-    assert rho < 1.0, f"unstable model (rho={rho:.3f}); comparison meaningless"
-    return with_stationary_init(p)
+    return _stable_model(p)
 
 
-def cgo_memory_model():
+def cgo_memory_model(C=0.0):
     """E1: genuine CGOMSM1 -- C=0, state memory A_r != 0 (so outside AB),
     regimes identifiable through the observation volatility (SV 0.20/0.60).
 
     The volatility contrast matters: with SV=0.30/0.40 the exact regime
     posterior barely leaves its prior (MAP hit-rate ~0.51, i.e. chance), and
     the posterior comparison would be close to vacuous.
+
+    C != 0 leaves the family {C==0} with the state memory retained (end of E3).
     """
     return _params(
         A=[0.7, 0.4],
         B=[0.10, 0.10],
-        C=[0.0, 0.0],
+        C=[C, C],
         D=[0.50, 0.50],
         SU=[0.40, 0.35],
         Dt=[0.15, -0.20],
@@ -226,9 +252,7 @@ def matrix_slaving_model(C_row=(0.5, 0.2), p_switch=0.02):
         mu_z0_list=[np.zeros((q + s, 1)) for _ in range(K)],
         Sigma_z0_list=[np.eye(q + s) for _ in range(K)],
     )
-    rho = max(max(abs(np.linalg.eigvals(fm.F(k)))) for k in range(K))
-    assert rho < 1.0, f"unstable model (rho={rho:.3f})"
-    return with_stationary_init(p)
+    return _stable_model(p)
 
 
 def three_regime_mixed_model(A0, C1):
@@ -264,9 +288,7 @@ def three_regime_mixed_model(A0, C1):
         mu_z0_list=[np.zeros((q + s, 1)) for _ in range(K)],
         Sigma_z0_list=[np.eye(q + s) for _ in range(K)],
     )
-    rho = max(max(abs(np.linalg.eigvals(fm.F(k)))) for k in range(K))
-    assert rho < 1.0, f"unstable model (rho={rho:.3f})"
-    return with_stationary_init(p)
+    return _stable_model(p)
 
 
 def g2_degenerate_model(C=0.5, distinct_rows=False):
@@ -329,9 +351,7 @@ def g2_vector_model(couple=False):
         mu_z0_list=[np.zeros((q + s, 1)) for _ in range(K)],
         Sigma_z0_list=[np.eye(q + s) for _ in range(K)],
     )
-    rho = max(max(abs(np.linalg.eigvals(fm.F(k)))) for k in range(K))
-    assert rho < 1.0, f"unstable model (rho={rho:.3f})"
-    return with_stationary_init(p)
+    return _stable_model(p)
 
 
 def constant_second_order_model(p_switch=0.10):
@@ -390,9 +410,7 @@ def cross_annihilation_model(annihilate=True, p_switch=0.10, c2=None):
         mu_z0_list=[np.zeros((q + s, 1)) for _ in range(K)],
         Sigma_z0_list=[np.eye(q + s) for _ in range(K)],
     )
-    rho = max(max(abs(np.linalg.eigvals(fm.F(k)))) for k in range(K))
-    assert rho < 1.0, f"unstable model (rho={rho:.3f})"
-    return with_stationary_init(p)
+    return _stable_model(p)
 
 
 def jmls_cross_annihilation_model(kappa=(0.8, -0.5), p_switch=0.10):
@@ -435,7 +453,7 @@ def jmls_cross_annihilation_model(kappa=(0.8, -0.5), p_switch=0.10):
         mu_z0_list=[np.zeros((q + s, 1)) for _ in range(K)],
         Sigma_z0_list=[np.eye(q + s) for _ in range(K)],
     )
-    return with_stationary_init(p)
+    return _stable_model(p)
 
 
 def ry_markov_model(residual_in_kernel=True, beta=(0.2, -0.15), p_switch=0.10):
@@ -472,9 +490,7 @@ def ry_markov_model(residual_in_kernel=True, beta=(0.2, -0.15), p_switch=0.10):
         mu_z0_list=[np.zeros((q + s, 1)) for _ in range(K)],
         Sigma_z0_list=[np.eye(q + s) for _ in range(K)],
     )
-    rho = max(max(abs(np.linalg.eigvals(fm.F(k)))) for k in range(K))
-    assert rho < 1.0, f"unstable model (rho={rho:.3f})"
-    return with_stationary_init(p)
+    return _stable_model(p)
 
 
 def jmls_model(kappas=(0.8, -0.5), full_su=False, p_switch=0.10):
@@ -519,7 +535,7 @@ def jmls_model(kappas=(0.8, -0.5), full_su=False, p_switch=0.10):
         mu_z0_list=[np.zeros((q + s, 1)) for _ in range(K)],
         Sigma_z0_list=[np.eye(q + s) for _ in range(K)],
     )
-    return with_stationary_init(p)
+    return _stable_model(p)
 
 
 def _with_init(params, mu_list, Sigma_list):
@@ -550,11 +566,77 @@ def _rel(a, b):
 
 
 def _run_cg(params, ys):
-    """Constant-gain (CGOMSM2) filter, the third filter of the map."""
-    from awesometmc.experiments.study import _run
+    """Constant-gain (CGOMSM2) filter, the third filter of the map, as Section V-A
+    of the paper defines it on any model: read-out M_k y_n + c_k and regime kernel
+    N(y_{n+1}; C_k (M_j y_n + c_j) + D_k y_n + b^Y_k, C_k Gamma_j C_k^T + Sigma_V(k)).
+    The first step, and the first transition, use the stated initial law.
 
-    ex, pi, var = _run(params, ys, "ngh_kf")
-    return ex, var, pi
+    Returns (E_x, Var_x, pi), as the other reference filters.
+    """
+    K, q, s = params.K, params.q, params.s
+    ys = np.asarray(ys, dtype=float).reshape(-1, s)
+    nc, fm = params.noise_cov, params.f_matrix
+    M = [nc.M(k) for k in range(K)]
+    c = [params.b(k)[:q, 0] - M[k] @ params.b(k)[q:, 0] for k in range(K)]
+    Gamma = np.array([nc.Gamma(k) for k in range(K)])
+
+    mu0 = np.array([params.mu_z0(k).ravel() for k in range(K)])
+    S0 = np.array([params.Sigma_z0(k) for k in range(K)])
+    logw = np.log(params.pi0)
+    m, V = np.zeros((K, q)), np.zeros((K, q, q))  # law of X_n given (r_n = k, y_{1:n})
+    for k in range(K):
+        gain = np.linalg.solve(S0[k][q:, q:], S0[k][q:, :q]).T
+        dev = ys[0] - mu0[k, q:]
+        logw[k] += _gauss_logpdf(dev, S0[k][q:, q:])
+        m[k] = mu0[k, :q] + gain @ dev
+        V[k] = S0[k][:q, :q] - gain @ S0[k][q:, :q]
+
+    E_x, Var_x, pis = [], [], []
+    for n, y in enumerate(ys):
+        if n > 0:
+            logs = np.empty((K, K))
+            for j in range(K):
+                for k in range(K):
+                    C = fm.C(k)
+                    nu = y - C @ m[j] - fm.D(k) @ ys[n - 1] - params.b(k)[q:, 0]
+                    logs[j, k] = np.log(pis[-1][j] * params.P[j, k]) + _gauss_logpdf(
+                        nu, C @ V[j] @ C.T + nc.Sigma_V(k)
+                    )
+            logw = np.logaddexp.reduce(logs, axis=0)
+            m = np.array([M[k] @ y + c[k] for k in range(K)])
+            V = Gamma
+        pi = np.exp(logw - np.logaddexp.reduce(logw))
+        mean = pi @ m
+        d = m - mean
+        E_x.append(mean)
+        Var_x.append(np.einsum("k,kab->ab", pi, V) + np.einsum("k,ka,kb->ab", pi, d, d))
+        pis.append(pi)
+    return np.array(E_x), np.array(Var_x), np.array(pis)
+
+
+def _exact_mean(params, ys):
+    """E[X_n | y_{1:n}] of :func:`exact_mixture_filter`, all histories of a step in
+    one batch: E4 needs 1000 runs of 2^13 histories."""
+    K, q, s = params.K, params.q, params.s
+    ys = np.asarray(ys, dtype=float).reshape(-1, s, 1)
+    H = _obs_matrix(q, s)
+    F = [params.f_matrix.F(k) for k in range(K)]
+    z = np.array([params.mu_z0(k).reshape(-1, 1) for k in range(K)])
+    Pc = np.array([params.Sigma_z0(k) for k in range(K)])
+    logw, r = np.log(params.pi0), np.arange(K)
+    out = []
+    for n, y in enumerate(ys):
+        if n > 0:
+            logw = np.concatenate([logw + np.log(params.P[r, k]) for k in range(K)])
+            SW = params.noise_cov.Sigma_W
+            Pc = np.concatenate([F[k] @ Pc @ F[k].T + SW(k) for k in range(K)])
+            z = np.concatenate([F[k] @ z + params.b(k).reshape(-1, 1) for k in range(K)])
+            r = np.repeat(np.arange(K), len(r))
+        z, Pc, ll = _kalman_exact_y_update_batch(z, Pc, y, H)
+        logw = logw + ll
+        w = np.exp(logw - logw.max())
+        out.append(w @ z[:, :q, 0] / w.sum())
+    return np.array(out)
 
 
 class Gap:
@@ -597,8 +679,7 @@ def gaps(params, n_steps=N_STEPS, with_cg=False, n_seeds=N_SEEDS):
     """Normalized sup-norm deviations to the exact mixture filter, per seed.
 
     Returns {filter: (Gap_mean, Gap_var, Gap_posterior)}. The constant-gain
-    filter is included only on request: its gains are the fixed point of a
-    moment recursion, so its floor is ~1e-12 rather than ~1e-15.
+    filter is included only on request.
     """
     names = ["imm", "gpb2"] + (["cg"] if with_cg else [])
     acc = {k: [[], [], []] for k in names}
@@ -653,6 +734,27 @@ def exp3_off_union(C=0.4, epss=(0.05, 0.2, 0.5)):
             f"| IMM E_x {g['imm'][0]}"
         )
     return out
+
+
+def exp3_near_autonomy(Cs=(0.002, 0.005, 0.01, 0.02, 0.05, 0.1)):
+    """E3, second part: approach {C==0} with a full state memory (model of E1 with a
+    coupling C != 0) and fit the log-log slopes of the median gaps."""
+    print("E3  (second part) near C=0 with state memory A_r in {0.7, 0.4}:")
+    meds = {(name, i): [] for name in ("imm", "gpb2") for i in (0, 2)}
+    for C in Cs:
+        g = gaps(cgo_memory_model(C))
+        for (name, i), v in meds.items():
+            v.append(g[name][i].med)
+        print(
+            f"    C={C:<6} IMM E_x {g['imm'][0]:<22} post {g['imm'][2]:<22}"
+            f"| GPB2 E_x {g['gpb2'][0]:<22} post {g['gpb2'][2]}"
+        )
+    slopes = {key: float(np.polyfit(np.log(Cs), np.log(v), 1)[0]) for key, v in meds.items()}
+    print(
+        f"    log-log slopes: IMM E_x {slopes['imm', 0]:.2f} post {slopes['imm', 2]:.2f}"
+        f" | GPB2 E_x {slopes['gpb2', 0]:.2f} post {slopes['gpb2', 2]:.2f}"
+    )
+    return slopes
 
 
 def exp5_mixed_branch(A0s=(0.0, 0.4, 0.8), C1s=(0.3, 0.7)):
@@ -727,46 +829,41 @@ def exp8_g2_sharpness():
     return g, g2, g3, g4
 
 
-def exp4_time_profile(n_steps=13, n_seeds=25, p_fast=0.2):
+def exp4_time_profile(n_steps=13, n_seeds=1000, p_fast=0.2):
     """E4: per-time error profiles on fast-mixing gauges -- does the error
-    accumulate over time, or settle after the transient?  Reported: the ratio
-    of the second-half to first-half median error levels (ratio < 1 means the
-    stationary level sits below the transient peak: no accumulation)."""
-    from awesometmc.experiments.study import _run
+    accumulate over time, or settle after the transient?  Reported: the median
+    error level over steps 4-8 and over steps 9-13, and their ratio (steps 1-3,
+    where the error is still building up, are left out; a ratio close to 1 means
+    a plateau). On 25 runs the ratio ranges from about 0.5 to 2.5."""
+    runners = {
+        "GPB2": lambda p, ys: gpb2_filter(p, ys)[0],
+        "IMM": lambda p, ys: imm_filter(p, ys)[0],
+        "CG": lambda p, ys: _run_cg(p, ys)[0],
+    }
 
-    def profile(params, runner):
-        prof = []
-        for sd in range(n_seeds):
-            _, _, ys = _simulate(params, n_steps, seed=SEED0 + sd)
-            ex_e, _, _ = exact_mixture_filter(params, ys)
-            ex = runner(params, ys)
-            sc = np.max(np.abs(ex_e)) + 1e-12
-            prof.append(np.max(np.abs(ex - ex_e), axis=1) / sc)
-        med = np.median(np.array(prof), axis=0)
-        h1 = float(np.median(med[3:8]))
-        h2 = float(np.median(med[8:]))
-        return h1, h2, h2 / h1
-
-    r_gpb2 = lambda p, ys: gpb2_filter(p, ys)[0]
-    r_imm = lambda p, ys: imm_filter(p, ys)[0]
-    r_cg = lambda p, ys: _run(p, ys, "ngh_kf")[0]
-
-    print(f"E4  time profiles (fast mixing p={p_fast}, N={n_steps}): stationary/transient ratios")
+    print(f"E4  time profiles (fast mixing p={p_fast}, N={n_steps}, {n_seeds} seeds): late/early")
     out = {}
-    for eta in (0.1, 0.3):
-        p = off_union_model(0.4, eta, p_switch=p_fast)
-        for name, r in (("GPB2", r_gpb2), ("IMM", r_imm)):
-            h1, h2, ratio = profile(p, r)
-            out[(name, eta)] = ratio
-            print(
-                f"    {name:<4} eta={eta:<4} transient {h1:.2e}"
-                f"  stationary {h2:.2e}  ratio {ratio:.2f}"
-            )
-    for dB in (0.1, 0.3):
-        p = slaving_A_model(0.4, dB=dB, p_switch=p_fast)
-        h1, h2, ratio = profile(p, r_cg)
-        out[("CG", dB)] = ratio
-        print(f"    CG   dB={dB:<4} transient {h1:.2e}  stationary {h2:.2e}  ratio {ratio:.2f}")
+    for par, builder, names in (
+        ("eta", lambda v: off_union_model(0.4, v, p_switch=p_fast), ("GPB2", "IMM")),
+        ("dB", lambda v: slaving_A_model(0.4, dB=v, p_switch=p_fast), ("CG",)),
+    ):
+        for v in (0.1, 0.3):
+            p = builder(v)
+            err = {name: [] for name in names}
+            for sd in range(n_seeds):
+                _, _, ys = _simulate(p, n_steps, seed=SEED0 + sd)
+                ex_e = _exact_mean(p, ys)
+                sc = np.max(np.abs(ex_e)) + 1e-12
+                for name in names:
+                    err[name].append(np.max(np.abs(runners[name](p, ys) - ex_e), axis=1) / sc)
+            for name in names:
+                med = np.median(err[name], axis=0)
+                h1, h2 = float(np.median(med[3:8])), float(np.median(med[8:]))
+                out[(name, v)] = h2 / h1
+                print(
+                    f"    {name:<4} {par:<3}={v:<4} steps 4-8 {h1:.2e}"
+                    f"  steps 9-{n_steps} {h2:.2e}  ratio {h2 / h1:.2f}"
+                )
     return out
 
 
@@ -885,6 +982,8 @@ def main():
     exp2_slaving_A()
     print()
     exp3_off_union()
+    print()
+    exp3_near_autonomy()
     print()
     exp4_time_profile()
     print()

@@ -21,6 +21,7 @@ from itertools import product
 import numpy as np
 
 from awesometmc.experiments.reference_filters import _kalman_exact_y_update, _obs_matrix
+from awesometmc.filter.gss_filter import _log0
 
 __all__ = ["exact_mixture_smoother"]
 
@@ -51,18 +52,21 @@ def exact_mixture_smoother(params, ys):
     mu0 = [params.mu_z0(k).reshape(dim, 1) for k in range(K)]
     Sig0 = [params.Sigma_z0(k) for k in range(K)]
 
+    log_pi0, log_P = _log0(pi0), _log0(np.asarray(P, dtype=float))
     logws, store = [], []
     for path in product(range(K), repeat=N):
+        if not np.isfinite(log_pi0[path[0]] + sum(log_P[j, k] for j, k in zip(path, path[1:]))):
+            continue  # impossible path
         k0 = path[0]
         z, Pc, ll = _kalman_exact_y_update(mu0[k0], Sig0[k0], ys[0].reshape(s, 1), H)
-        lw = float(np.log(pi0[k0] + 1e-300) + ll)
+        lw = float(log_pi0[k0] + ll)
         zf, Pf, zp, Pp = [z], [Pc], [None], [None]
         for n in range(1, N):
             k = path[n]
             z_pred = F[k] @ zf[-1] + b[k]
             P_pred = F[k] @ Pf[-1] @ F[k].T + SW[k]
             z, Pc, ll = _kalman_exact_y_update(z_pred, P_pred, ys[n].reshape(s, 1), H)
-            lw += float(np.log(P[path[n - 1], k] + 1e-300)) + ll
+            lw += float(log_P[path[n - 1], k]) + ll
             zf.append(z)
             Pf.append(Pc)
             zp.append(z_pred)
