@@ -13,8 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   6 times faster. `gpb2` gains about a third. The results are the same up to rounding (1e-13).
 - **`mode="cgo"`** is about 20 times faster per step for a large state (80 µs against 1.7 ms for q = 20), and 1.5 to 2
   times faster for a small one.
-- **Building a filter in `mode="ngh_kf"`** no longer depends on the state dimension for an AB-constrained model. Since
-  4.3.0 it took more than one second from q = 20; it takes about 2 ms.
+- **Smoothers**: `constant_gain_smoother`, `lag1_constant_gain_smoother` and `regime_smoother` are 10 to 35 times
+  faster (K = 2: 92 → 6 µs per step; K = 10: 1700 → 50 µs), `reweight_smoother` 3 to 9 times. The EM of
+  `fit_em_c0` and `fit_semi_supervised`, which share their forward-backward pass, are about 4 times faster.
+- **Building a filter in `mode="ngh_kf"`** takes a few milliseconds again. Since 4.3.0 it took more than one second
+  from q = 20, and about two minutes for q = s = 64: the stationary law is now solved on the rank of F (the
+  observation size for an AB-constrained model), and without forming the matrix of a large system.
+- **`GSSFilter.run_csv`** is about 10 times faster (240 → 25 µs per row in `mode="ngh_kf"`).
 
 ### Added
 - **`awesometmc-filter`** also reports `regime_error_relabelled`, the regime error rate after the best renumbering of
