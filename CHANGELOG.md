@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.5.0] — 2027-01-02
+
 Path from a user's CSV file to a fitted model and its filter. **Behaviour that changes:** the estimates of
 `fit_semi_supervised` can change (new starting points); a fitted model is written in the current directory by
 default, and no longer inside the package; data files with a gap in `n` are refused by the learning commands.
