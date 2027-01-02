@@ -416,15 +416,15 @@ def imm_bank(params, ys, us=None):
 def gpb2_bank(params, ys, us=None):
     """GPB2 forward pass keeping the per-regime merged pair summaries.
 
-    Returns ``(zs (N,K,dim,1), Ps (N,K,dim,dim), alpha (N,K), A_n (N-1,K,K),
-    log_lik)`` with ``A_n[n-1, j, k] = p_jk Λ_n^{jk}``, the likelihood of y_n
-    for the regime pair (j, k), used by the backward kernels of the smoothers.
+    Returns ``(zs (N,K,dim,1), Ps (N,K,dim,dim), alpha (N,K), log_A (N-1,K,K),
+    log_lik)`` with ``log_A[n-1, j, k] = log(p_jk Λ_n^{jk})``, the log-likelihood of
+    y_n for the regime pair (j, k), used by the backward kernels of the smoothers.
     """
     F, SW, drift, H, ys, zs, Ps, alpha, loglik = _bank_setup(params, ys, us)
     P = params.P
     N, K = alpha.shape
     dim, s = zs.shape[2], ys.shape[1]
-    A_n = np.zeros((N - 1, K, K))
+    log_A = np.zeros((N - 1, K, K))
     Ft = F.swapaxes(-1, -2)
     for n in range(1, N):
         # all K² pairs (j previous, k current) at once
@@ -434,9 +434,9 @@ def gpb2_bank(params, ys, us=None):
             z_pred.reshape(K * K, dim, 1), P_pred.reshape(K * K, dim, dim), ys[n].reshape(s, 1), H
         )
         z, Pc, ll = z.reshape(K, K, dim, 1), Pc.reshape(K, K, dim, dim), ll.reshape(K, K)
-        A_n[n - 1] = P * np.exp(ll)
         with np.errstate(divide="ignore"):
-            logw = np.log(alpha[n - 1])[:, None] + np.log(P) + ll
+            log_A[n - 1] = np.log(P) + ll
+            logw = np.log(alpha[n - 1])[:, None] + log_A[n - 1]
         lse = _logsumexp(logw.ravel())
         loglik += lse
         w = np.exp(logw - lse)
@@ -446,7 +446,7 @@ def gpb2_bank(params, ys, us=None):
         zs[n] = np.einsum("jk,jkab->kab", wn, z)
         d = z - zs[n][None]
         Ps[n] = _sym_stack(np.einsum("jk,jkab->kab", wn, Pc + d @ d.swapaxes(-1, -2)))
-    return zs, Ps, alpha, A_n, loglik
+    return zs, Ps, alpha, log_A, loglik
 
 
 def _bank_moments(zs, Ps, alpha, q):

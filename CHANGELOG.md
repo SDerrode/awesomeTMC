@@ -34,6 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   records (−11.9 → −55.9 in one iteration). **`log_liks` is now this conditional likelihood.**
 - **`smoothing_exactness`**: log 0 = −∞ instead of log 1e-300, so that an outlier no longer makes a
   forbidden transition win (K² embedding). The published numbers are unchanged.
+- **Collapsed smoothers of `smoothing_exactness`** (pair weights, one-step, fixed-lag): the backward
+  recursion runs in the log domain; a forbidden transition with an outlier gave NaN. `gpb2_bank` and
+  `imm_pair_bank` now return the pair likelihoods in log.
 
 ### Added
 - `ab_residual_max` is also available from `awesometmc.utils.exactness`, with the two other residuals.

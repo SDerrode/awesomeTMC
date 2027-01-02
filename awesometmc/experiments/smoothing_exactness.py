@@ -171,7 +171,7 @@ from awesometmc.experiments.reference_filters import (
 )
 from awesometmc.experiments.study import _simulate, with_stationary_init
 from awesometmc.filter.gss_filter import _log0
-from awesometmc.filter.gss_smoother import chain_log_likelihood, family_lrt
+from awesometmc.filter.gss_smoother import _lse, chain_log_likelihood, family_lrt
 from awesometmc.learning.unsupervised import _chain_stationary, _estep, _mstep, _stationary_pi
 
 N_SEEDS = 15  # exact path smoother costs K^N per seed -- keep moderate
@@ -523,20 +523,31 @@ def exact_regime_smoother(params, ys):
     return gam
 
 
+def _backward_regimes(alpha, lA):
+    """Backward recursion on the log pair likelihoods lA (N-1, K, K) of a forward bank.
+
+    Returns the smoothed regimes gam (N, K), the smoothed pairs xi (N-1, K, K) and
+    log beta (N, K). Everything stays in the log domain: with a forbidden transition
+    and an outlier, the linear recursion underflowed to 0 / 0.
+    """
+    N, K = alpha.shape
+    la, lbeta = _log0(alpha), np.zeros((N, K))
+    for n in range(N - 2, -1, -1):
+        lb = _lse(lA[n] + lbeta[n + 1], axis=1)
+        lbeta[n] = lb - lb.max()
+    lg = la + lbeta
+    gam = np.exp(lg - _lse(lg, axis=1)[:, None])
+    lx = (la[:-1, :, None] + lA + lbeta[1:, None, :]).reshape(N - 1, K * K)
+    xi = np.exp(lx - _lse(lx, axis=1)[:, None]).reshape(N - 1, K, K)
+    return gam, xi, lbeta
+
+
 def gpb2_regime_smoother(params, ys):
     """Collapsed smoothed regime posterior: GPB2 forward pass (per-regime
     collapsed summaries, pair likelihoods Lam^{jk}) + backward recursion on
     a_n(j,k) = p_jk Lam^{jk}.  Exact on the union, biased off it (S6)."""
-    _, _, alpha, A_n, _ = gpb2_bank(params, ys)
-    N = alpha.shape[0]
-    beta = np.zeros_like(alpha)
-    beta[N - 1] = 1.0
-    for n in range(N - 2, -1, -1):
-        beta[n] = A_n[n] @ beta[n + 1]
-        beta[n] /= beta[n].max()
-    gam = alpha * beta
-    gam /= gam.sum(axis=1, keepdims=True)
-    return gam
+    _, _, alpha, lA, _ = gpb2_bank(params, ys)
+    return _backward_regimes(alpha, lA)[0]
 
 
 # ---------------------------------------------------------------------------
@@ -575,22 +586,15 @@ def pair_rts_smoother(params, ys, with_residuals=False):
         [Gam[j] @ C[k].T @ np.linalg.inv(C[k] @ Gam[j] @ C[k].T + SV[k]) for k in range(K)]
         for j in range(K)
     ]
-    zs, Ps, alpha, A_n, _ = gpb2_bank(params, ys_)
-    beta = np.zeros((N, K))
-    beta[N - 1] = 1.0
-    for n in range(N - 2, -1, -1):
-        beta[n] = A_n[n] @ beta[n + 1]
-        beta[n] /= beta[n].max()
-    gam = alpha * beta
-    gam /= gam.sum(axis=1, keepdims=True)
+    zs, Ps, alpha, lA, _ = gpb2_bank(params, ys_)
+    gam, xis, _ = _backward_regimes(alpha, lA)
 
     res = {"gx": 0.0, "w": 0.0, "c0": 0.0}
     Ex = np.zeros((N, q))
     zsm = zs[N - 1].copy()  # (K, dim, 1) smoothed per-regime pair means
     Ex[N - 1] = gam[N - 1] @ zsm[:, :q, 0]
     for n in range(N - 2, -1, -1):
-        xi = (alpha[n][:, None] * A_n[n]) * beta[n + 1][None, :]
-        xi /= xi.sum()
+        xi = xis[n]
         new = np.zeros_like(zsm)
         for j in range(K):
             wkj = xi[j, :] / max(xi[j, :].sum(), 1e-300)
@@ -785,7 +789,7 @@ def hbh_smoother(params, ys, diffuse=1e8, variant="pair"):
 def imm_pair_bank(params, ys):
     """Pairwise IMM pass (:func:`reference_filters.imm_bank`) in the layout of
     gpb2_bank: zs (N, K, dim, 1), Ps (N, K, dim, dim), alpha (N, K), plus the
-    per-pair likelihood matrices A_n (N-1, K, K), a_n(j,k) = p_jk N(y_{n+1};
+    log per-pair likelihoods lA (N-1, K, K), log a_n(j,k) = log p_jk + log N(y_{n+1};
     prediction of the mode-j summary through F_k) -- used only by the 'pair'
     weights. Zero-probability arrivals (pair chains) keep their previous summary.
     """
@@ -797,15 +801,15 @@ def imm_pair_bank(params, ys):
     F = np.array([params.f_matrix.F(k) for k in range(K)])
     b = np.array([params.b(k).reshape(dim, 1) for k in range(K)])
     SW = np.array([params.noise_cov.Sigma_W(k) for k in range(K)])
-    A_n = np.zeros((len(ys) - 1, K, K))
+    lA = np.zeros((len(ys) - 1, K, K))
     for n in range(1, len(ys)):
         z_pred = np.einsum("kab,jbc->jkac", F, zs[n - 1]) + b[None]
         P_pred = F[None] @ Ps[n - 1][:, None] @ F.swapaxes(-1, -2)[None] + SW[None]
         _, _, ll = _kalman_exact_y_update_batch(
             z_pred.reshape(K * K, dim, 1), P_pred.reshape(K * K, dim, dim), ys[n].reshape(s, 1), H
         )
-        A_n[n - 1] = params.P * np.exp(ll.reshape(K, K))
-    return zs, Ps, alpha, A_n
+        lA[n - 1] = _log0(params.P) + ll.reshape(K, K)
+    return zs, Ps, alpha, lA
 
 
 def collapsed_rts_smoother(params, ys, bank="gpb2", weights="kim", with_cov=False):
@@ -839,16 +843,10 @@ def collapsed_rts_smoother(params, ys, bank="gpb2", weights="kim", with_cov=Fals
     F = [params.f_matrix.F(k) for k in range(K)]
     b = [params.b(k).reshape(dim, 1) for k in range(K)]
     SW = [params.noise_cov.Sigma_W(k) for k in range(K)]
-    zs, Ps, alpha, A_n = (gpb2_bank if bank == "gpb2" else imm_pair_bank)(params, ys_)[:4]
+    zs, Ps, alpha, lA = (gpb2_bank if bank == "gpb2" else imm_pair_bank)(params, ys_)[:4]
     gam = np.zeros((N, K))
     if weights == "pair":
-        beta = np.zeros((N, K))
-        beta[N - 1] = 1.0
-        for n in range(N - 2, -1, -1):
-            beta[n] = A_n[n] @ beta[n + 1]
-            beta[n] /= beta[n].max()
-        gam = alpha * beta
-        gam /= gam.sum(axis=1, keepdims=True)
+        gam, xis, _ = _backward_regimes(alpha, lA)
     else:
         gam[N - 1] = alpha[N - 1]
     Ex = np.zeros((N, q))
@@ -865,8 +863,7 @@ def collapsed_rts_smoother(params, ys, bank="gpb2", weights="kim", with_cov=Fals
     _state_cov(N - 1)
     for n in range(N - 2, -1, -1):
         if weights == "pair":
-            xi = (alpha[n][:, None] * A_n[n]) * beta[n + 1][None, :]
-            xi /= xi.sum()
+            xi = xis[n]
         else:
             pred = alpha[n] @ params.P
             ratio = np.where(pred > 0, gam[n + 1] / np.maximum(pred, 1e-300), 0.0)
@@ -924,19 +921,12 @@ def onestep_collapsed_smoother(params, ys, bank="gpb2"):
     F = [params.f_matrix.F(k) for k in range(K)]
     b = [params.b(k).reshape(dim, 1) for k in range(K)]
     SW = [params.noise_cov.Sigma_W(k) for k in range(K)]
-    zs, Ps, alpha, A_n = (gpb2_bank if bank == "gpb2" else imm_pair_bank)(params, ys_)[:4]
-    beta = np.zeros((N, K))
-    beta[N - 1] = 1.0
-    for n in range(N - 2, -1, -1):
-        beta[n] = A_n[n] @ beta[n + 1]
-        beta[n] /= beta[n].max()
-    gam = alpha * beta
-    gam /= gam.sum(axis=1, keepdims=True)
+    zs, Ps, alpha, lA = (gpb2_bank if bank == "gpb2" else imm_pair_bank)(params, ys_)[:4]
+    gam, xis, _ = _backward_regimes(alpha, lA)
     Ex = np.zeros((N, q))
     Vx = np.zeros((N, q, q))
     for n in range(N - 1):
-        xi = (alpha[n][:, None] * A_n[n]) * beta[n + 1][None, :]
-        xi /= xi.sum()
+        xi = xis[n]
         y1 = ys_[n + 1].reshape(s, 1)
         means = np.zeros((K, K, q))
         covs = np.zeros((K, K, q, q))
@@ -981,12 +971,8 @@ def fixed_lag_collapsed_smoother(params, ys, L, bank="gpb2"):
     F = [params.f_matrix.F(k) for k in range(K)]
     b = [params.b(k).reshape(dim, 1) for k in range(K)]
     SW = [params.noise_cov.Sigma_W(k) for k in range(K)]
-    zs, Ps, alpha, A_n = (gpb2_bank if bank == "gpb2" else imm_pair_bank)(params, ys_)[:4]
-    beta = np.zeros((N, K))
-    beta[N - 1] = 1.0
-    for n in range(N - 2, -1, -1):
-        beta[n] = A_n[n] @ beta[n + 1]
-        beta[n] /= beta[n].max()
+    zs, Ps, alpha, lA = (gpb2_bank if bank == "gpb2" else imm_pair_bank)(params, ys_)[:4]
+    lbeta = _backward_regimes(alpha, lA)[2]
     Ex = np.zeros((N, q))
     Vx = np.zeros((N, q, q))
     for n in range(N):
@@ -1013,7 +999,7 @@ def fixed_lag_collapsed_smoother(params, ys, L, bank="gpb2"):
                 P0t = P0t - K0 @ S @ Kt.T
                 Ptt = Ptt - Kt @ S @ Kt.T
                 lw -= 0.5 * float((e.T @ Si @ e)[0, 0] + np.log(np.linalg.det(2 * np.pi * S)))
-            lws.append(lw + _log0(beta[m, win[-1]]))
+            lws.append(lw + lbeta[m, win[-1]])
             mus.append(mu0[:q, 0])
             covs.append(P00[:q, :q])
         w = np.exp(np.array(lws) - max(lws))

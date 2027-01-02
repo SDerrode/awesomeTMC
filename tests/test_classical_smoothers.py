@@ -30,6 +30,7 @@ from awesometmc.experiments.smoothing_exactness import (
     exact_path_smoother,
     exact_regime_smoother,
     fixed_lag_collapsed_smoother,
+    gpb2_regime_smoother,
     imm_pair_bank,
     k2_embedding,
     memoryless_c0_model,
@@ -61,6 +62,33 @@ def test_forbidden_transitions_stay_forbidden():
     gam, gam2 = (exact_path_smoother(m, ys)[2] for m in (p, p2))
     np.testing.assert_allclose(gam2.reshape(-1, 2, 2).sum(axis=1), gam, atol=1e-9)
     np.testing.assert_allclose(exact_regime_smoother(p2, ys), gam2, atol=1e-9)
+
+
+def test_collapsed_smoothers_with_a_forbidden_transition_and_an_outlier():
+    """The linear backward recursion underflowed to 0 / 0 (NaN). The embedded model is
+    in {C = 0, A = 0}, where these smoothers are exact. q = s = 2 (third S13c model)."""
+    rng = np.random.default_rng(SEED0 + 13)
+    for fam in ("C0A0", "C0mem", "AMC", "AB"):  # the draws that precede it in S13
+        for K, q, s in ((2, 2, 1), (2, 2, 2), (3, 2, 1)):
+            for _ in range(6):
+                random_family_params(rng, K, q, s, fam)
+    random_family_params(rng, 2, 2, 1, "AB")
+    p = k2_embedding(slaved_init(random_family_params(rng, 2, 2, 2, "AB")))
+    ys = _record(p, 1354)
+    ys[3] = 100.0
+    Ex, Vx, gam = exact_path_smoother(p, ys)
+    for bank in ("gpb2", "imm"):
+        E1, V1, g1 = collapsed_rts_smoother(p, ys, bank, "pair", with_cov=True)
+        E2, V2, g2 = onestep_collapsed_smoother(p, ys, bank)
+        for E, V in (
+            (E1, V1),
+            (E2, V2),
+            *(fixed_lag_collapsed_smoother(p, ys, L, bank) for L in (1, 3)),
+        ):
+            assert _rel(E, Ex) < 1e-9 and _rel(V, Vx) < 1e-9
+        for g in (g1, g2, gpb2_regime_smoother(p, ys)):
+            np.testing.assert_allclose(g, gam, atol=1e-9)
+    assert _rel(pair_rts_smoother(p, ys), Ex) < 1e-9
 
 
 @pytest.mark.parametrize("make", [lambda: ab_model(0.4), cgo_memory_model])
