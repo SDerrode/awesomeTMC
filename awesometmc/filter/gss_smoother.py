@@ -140,49 +140,32 @@ def _warn_off_family(params, kernel: str) -> None:
 # ---------------------------------------------------------------------------
 # Small local helpers (kept local: awesometmc.filter must not import awesometmc.experiments)
 # ---------------------------------------------------------------------------
-def _obs_matrix(q: int, s: int) -> np.ndarray:
-    """H = [0_{s×q}, I_s] — selects Y from Z = [X; Y]."""
-    return np.hstack([np.zeros((s, q)), np.eye(s)])
-
-
-def _gauss_logpdf(nu: np.ndarray, S: np.ndarray) -> float:
-    """log N(nu; 0, S) for a column vector nu and SPD S."""
-    s = nu.shape[0]
+def _gauss_logpdf(nu: np.ndarray, S: np.ndarray) -> np.ndarray:
+    """log N(nu[n]; 0, S) for the rows of nu (n, s) and one SPD S."""
+    s = nu.shape[1]
     sign, logdet = np.linalg.slogdet(S)
     if sign <= 0:
         S = S + 1e-12 * np.eye(s)
         sign, logdet = np.linalg.slogdet(S)
-    quad = float((nu.T @ np.linalg.solve(S, nu)).item())
+    quad = np.einsum("ns,sn->n", nu, np.linalg.solve(S, nu.T))
     return -0.5 * (s * _LOG_2PI + logdet + quad)
 
 
-def _kalman_exact_y_update(
-    z_pred: np.ndarray, P_pred: np.ndarray, y: np.ndarray, H: np.ndarray
-) -> tuple[np.ndarray, np.ndarray, float]:
-    """One exact-observation Kalman update; returns (z_post, P_post, log_lik)."""
-    nu = y - H @ z_pred
-    S = H @ P_pred @ H.T
-    log_lik = _gauss_logpdf(nu, S)
-    Kg = P_pred @ H.T @ np.linalg.inv(S)
-    z_post = z_pred + Kg @ nu
-    P_post = (np.eye(P_pred.shape[0]) - Kg @ H) @ P_pred
-    return z_post, 0.5 * (P_post + P_post.T), log_lik
+def _kalman_exact_y_update(z_pred, P_pred, y):
+    """One exact-observation Kalman update per regime, (K, d, 1) and (K, d, d): the block
+    Y of Z = [X; Y] is observed. Returns (z_post, P_post, log_lik (K,))."""
+    s = len(y)
+    nu = y - z_pred[:, -s:]
+    S = P_pred[:, -s:, -s:]
+    S_inv = np.linalg.inv(S)
+    quad = (nu.swapaxes(-1, -2) @ S_inv @ nu)[:, 0, 0]
+    log_lik = -0.5 * (s * _LOG_2PI + np.linalg.slogdet(S)[1] + quad)
+    Kg = P_pred[:, :, -s:] @ S_inv
+    P_post = P_pred - Kg @ P_pred[:, -s:, :]
+    return z_pred + Kg @ nu, 0.5 * (P_post + P_post.swapaxes(-1, -2)), log_lik
 
 
-def _logsumexp(a: np.ndarray) -> float:
-    a = np.asarray(a, dtype=float)
-    m = float(a.max())
-    if not np.isfinite(m):
-        return m
-    return m + float(np.log(np.exp(a - m).sum()))
-
-
-def _lse(a: np.ndarray, axis: int) -> np.ndarray:
-    """logsumexp along one axis; an all -inf slice gives -inf."""
-    m = a.max(axis=axis, keepdims=True)
-    m = np.where(np.isfinite(m), m, 0.0)
-    with np.errstate(divide="ignore"):
-        return np.log(np.exp(a - m).sum(axis=axis)) + np.squeeze(m, axis=axis)
+_lse = np.logaddexp.reduce  # log-sum-exp along one axis; an all -inf slice gives -inf
 
 
 def _pi0(params) -> np.ndarray:
@@ -223,34 +206,39 @@ def _slaving(params):
     return M, Gam, c
 
 
-def _first_slice(params, ys):
-    """Initial slice: per-regime x-block posterior at n = 0 and log α_1.
-
-    Returns ``(m0 (K,q,1), P0 (K,q,q), la (K,))`` with ``m0[k], P0[k]`` the
-    moments of p(X_1 | r_1 = k, y_1) from the initial law (μ_z0, Σ_z0), and
-    ``la[k] = log π_0(k) + log p(y_1 | r_1 = k)`` (unnormalized log-forward).
-    """
+def _initial_update(params, ys_):
+    """Initial law (μ_z0, Σ_z0) of each regime updated by y_1: moments of p(Z_1 | r_1 = k, y_1),
+    (K, d, 1) and (K, d, d), and log π_0(k) + log p(y_1 | r_1 = k) (unnormalized log-forward)."""
     _reject_inputs(params)
-    K, q, s = params.K, params.q, params.s
-    dim = q + s
-    H = _obs_matrix(q, s)
-    pi0 = _pi0(params)
-    y0 = np.asarray(ys, dtype=float).reshape(-1, s)[0].reshape(s, 1)
-    m0 = np.zeros((K, q, 1))
-    P0 = np.zeros((K, q, q))
-    la = np.zeros(K)
-    for k in range(K):
-        z, P, ll = _kalman_exact_y_update(
-            params.mu_z0(k).reshape(dim, 1), params.Sigma_z0(k), y0, H
-        )
-        m0[k], P0[k] = z[:q], P[:q, :q]
-        la[k] = float(_log0(pi0[k]) + ll)
-    return m0, P0, la
+    mu = np.array([params.mu_z0(k).reshape(-1, 1) for k in range(params.K)])
+    Sig = np.array([params.Sigma_z0(k) for k in range(params.K)])
+    z, P, ll = _kalman_exact_y_update(mu, Sig, ys_[0].reshape(-1, 1))
+    return z, P, _log0(_pi0(params)) + ll
+
+
+def _first_slice(params, ys_):
+    """x-block of :func:`_initial_update`: ``(m0 (K,q,1), P0 (K,q,q), la (K,))``."""
+    q = params.q
+    z, P, la = _initial_update(params, ys_)
+    return z[:, :q], P[:, :q, :q], la
 
 
 # ---------------------------------------------------------------------------
 # Scaled forward-backward on the observed chain
 # ---------------------------------------------------------------------------
+def _forward(la, log_ker):
+    """Log forward variables, normalised at each step (N, K), and log p(y_{1:N})."""
+    lalpha = np.empty((len(log_ker) + 1, len(la)))
+    log_lik = _lse(la)
+    lalpha[0] = la - log_lik
+    for n, lk in enumerate(log_ker):
+        lv = _lse(lalpha[n][:, None] + lk, axis=0)
+        cn = _lse(lv)
+        lalpha[n + 1] = lv - cn
+        log_lik += cn
+    return lalpha, float(log_lik)
+
+
 def _forward_backward(la, log_ker):
     """Forward-backward from log α_1 (K,) and log kernels (N−1, K, K).
 
@@ -260,26 +248,15 @@ def _forward_backward(la, log_ker):
     forbidden transition (log 0 = -inf) next to a likely one would underflow a
     rescaled linear pass to 0/0.
     """
-    Nm1, K, _ = log_ker.shape
-    N = Nm1 + 1
-    lalpha = np.zeros((N, K))
-    log_lik = _logsumexp(la)
-    lalpha[0] = la - log_lik
-    for n in range(Nm1):
-        lv = _lse(lalpha[n][:, None] + log_ker[n], axis=0)
-        cn = _logsumexp(lv)
-        lalpha[n + 1] = lv - cn
-        log_lik += cn
-    lbeta = np.zeros((N, K))
-    for n in range(N - 2, -1, -1):
-        lb = _lse(log_ker[n] + lbeta[n + 1][None, :], axis=1)
+    lalpha, log_lik = _forward(la, log_ker)
+    lbeta = np.zeros_like(lalpha)
+    for n in range(len(log_ker) - 1, -1, -1):
+        lb = _lse(log_ker[n] + lbeta[n + 1], axis=1)
         lbeta[n] = lb - lb.max()
     lg = lalpha + lbeta
     gamma = np.exp(lg - _lse(lg, axis=1)[:, None])
-    gamma_pair = np.zeros((Nm1, K, K))
-    for n in range(Nm1):
-        lp = lalpha[n][:, None] + log_ker[n] + lbeta[n + 1][None, :]
-        gamma_pair[n] = np.exp(lp - _logsumexp(lp))
+    lp = lalpha[:-1, :, None] + log_ker + lbeta[1:, None, :]
+    gamma_pair = np.exp(lp - _lse(_lse(lp, axis=2), axis=1)[:, None, None])
     return gamma, gamma_pair, log_lik
 
 
@@ -291,20 +268,11 @@ def _log_kernel_c0(params, ys_):
     (R, Y) is Markov and its kernel does not involve the state — no read-out enters."""
     if isinstance(params, PairGSSParams):
         return _log_kernel_c0_pair(params, ys_)
-    K, s = params.K, params.s
-    N = ys_.shape[0]
     _, _, _, D, SV, _, bY = _blocks(params)
-    logP = _log0(params.P)
-    log_ker = np.zeros((N - 1, K, K))
-    for n in range(N - 1):
-        y0 = ys_[n].reshape(s, 1)
-        y1 = ys_[n + 1].reshape(s, 1)
-        for k in range(K):
-            nu = y1 - (D[k] @ y0 + bY[k])
-            lg = _gauss_logpdf(nu, SV[k])
-            for j in range(K):
-                log_ker[n, j, k] = logP[j, k] + lg
-    return log_ker
+    log_g = [
+        _gauss_logpdf(ys_[1:] - ys_[:-1] @ D[k].T - bY[k].T, SV[k]) for k in range(params.K)
+    ]  # K arrays (N−1,)
+    return _log0(params.P) + np.stack(log_g, axis=1)[:, None, :]
 
 
 def _log_kernel_c0_pair(params, ys_):
@@ -323,124 +291,84 @@ def _log_kernel_c0_pair(params, ys_):
 
 
 def _readout_ab(params, ys_, m0):
-    """AB read-out means: m_read[0,j] init-based, m_read[n,j] = M_j y_n + c_j."""
-    K, q, s = params.K, params.q, params.s
-    N = ys_.shape[0]
+    """AB read-out means (N,K,q): init-based at n = 0, then M_j y_n + c_j."""
     M, _, c = _slaving(params)
-    m_read = np.zeros((N, K, q, 1))
-    m_read[0] = m0
-    for n in range(1, N):
-        yn = ys_[n].reshape(s, 1)
-        for j in range(K):
-            m_read[n, j] = M[j] @ yn + c[j]
+    m_read = np.stack([ys_ @ M[j].T + c[j].T for j in range(params.K)], axis=1)
+    m_read[0] = m0[..., 0]
     return m_read
 
 
 def _readout_lag1(params, ys_, m0):
     """Slaving-(A) read-out means: M_j y_n + (B_j − M_j D_j) y_{n−1} + c_j (n ≥ 1)."""
-    K, q, s = params.K, params.q, params.s
-    N = ys_.shape[0]
-    M, _, c = _slaving(params)
+    m_read = _readout_ab(params, ys_, m0)
+    M, _, _ = _slaving(params)
     _, B, _, D, _, _, _ = _blocks(params)
-    E = [B[j] - M[j] @ D[j] for j in range(K)]
-    m_read = np.zeros((N, K, q, 1))
-    m_read[0] = m0
-    for n in range(1, N):
-        yp = ys_[n - 1].reshape(s, 1)
-        yn = ys_[n].reshape(s, 1)
-        for j in range(K):
-            m_read[n, j] = M[j] @ yn + E[j] @ yp + c[j]
+    for j in range(params.K):
+        m_read[1:, j] += ys_[:-1] @ (B[j] - M[j] @ D[j]).T
     return m_read
 
 
 def _pair_gains(params, P_slices):
     """Per (slice t, pair j→k): innovation covariance S, gain W and corrected
-    covariance P_corr of the one-step ξ-regression. Slice 0 is the init-based
-    read-out covariance, slice 1 the constant Γ_j — so for n ≥ 1 the gains are
-    the paper's precomputed constants W_{jk}."""
-    K = params.K
+    covariance P_corr of the one-step ξ-regression, stacked as [t, j, k]. Slice 0 is the
+    init-based read-out covariance, slice 1 the constant Γ_j — so for n ≥ 1 the gains
+    are the paper's precomputed constants W_{jk}."""
     _, _, C, _, SV, _, _ = _blocks(params)
-    T = len(P_slices)
-    S = [[[None] * K for _ in range(K)] for _ in range(T)]
-    W = [[[None] * K for _ in range(K)] for _ in range(T)]
-    P_corr = [[[None] * K for _ in range(K)] for _ in range(T)]
-    for t in range(T):
-        for j in range(K):
-            Pj = P_slices[t][j]
-            for k in range(K):
-                Sjk = C[k] @ Pj @ C[k].T + SV[k]
-                Wjk = Pj @ C[k].T @ np.linalg.inv(Sjk)
-                S[t][j][k] = Sjk
-                W[t][j][k] = Wjk
-                P_corr[t][j][k] = Pj - Wjk @ Sjk @ Wjk.T
-    return S, W, P_corr
+    C, P = np.array(C), np.array(P_slices)[:, :, None]  # (K,s,q), (T,K,1,q,q)
+    PCt = P @ C.swapaxes(-1, -2)
+    S = C @ PCt + np.array(SV)
+    W = PCt @ np.linalg.inv(S)
+    return S, W, P - W @ S @ W.swapaxes(-1, -2)
+
+
+def _pair_innovation(params, ys_, m_read, j, k):
+    """y_{n+1} − E[y_{n+1} | r_n = j, r_{n+1} = k, past], for n = 0..N−2: (N−1, s)."""
+    f = params.f_matrix
+    bY = params.b(k).reshape(-1)[params.q :]
+    return ys_[1:] - m_read[:-1, j] @ f.C(k).T - ys_[:-1] @ f.D(k).T - bY
 
 
 def _log_kernel_pairs(params, ys_, m_read, S):
     """Log kernels of the observed pair chain, from the per-regime read-out
     means ``m_read`` and the per-slice innovation covariances ``S``."""
-    K, s = params.K, params.s
-    N = ys_.shape[0]
-    _, _, C, D, _, _, bY = _blocks(params)
-    logP = _log0(params.P)
-    log_ker = np.zeros((N - 1, K, K))
-    for n in range(N - 1):
-        t = min(n, 1)
-        y0 = ys_[n].reshape(s, 1)
-        y1 = ys_[n + 1].reshape(s, 1)
-        for j in range(K):
-            for k in range(K):
-                nu = y1 - (C[k] @ m_read[n, j] + D[k] @ y0 + bY[k])
-                log_ker[n, j, k] = logP[j, k] + _gauss_logpdf(nu, S[t][j][k])
-    return log_ker
+    log_ker = np.empty((len(ys_) - 1, params.K, params.K))
+    for j, k in np.ndindex(params.K, params.K):
+        nu = _pair_innovation(params, ys_, m_read, j, k)
+        log_ker[:1, j, k] = _gauss_logpdf(nu[:1], S[0, j, k])
+        log_ker[1:, j, k] = _gauss_logpdf(nu[1:], S[1, j, k])
+    return log_ker + _log0(params.P)
 
 
 def _pair_smoother(params, ys_, m_read, P_slices, la):
     """Shared core of the constant-gain smoothers (AB and lag-1).
 
-    ``m_read (N,K,q,1)`` are the per-regime read-out means, ``P_slices`` the
+    ``m_read (N,K,q)`` are the per-regime read-out means, ``P_slices`` the
     read-out covariances per time slice (index min(n, 1)). Builds the observed
     chain kernel, runs the forward-backward, then applies the pair-indexed
     one-step correction. Returns ``(E_x, Var_x, gamma, log_lik)``.
     """
-    K, q, s = params.K, params.q, params.s
-    N = ys_.shape[0]
-    _, _, C, D, _, _, bY = _blocks(params)
+    K, q = params.K, params.q
+    N = len(ys_)
     S, W, P_corr = _pair_gains(params, P_slices)
     log_ker = _log_kernel_pairs(params, ys_, m_read, S)
     gamma, gamma_pair, log_lik = _forward_backward(la, log_ker)
+    t = np.minimum(np.arange(N - 1), 1)  # slice of each step
 
-    E_x = np.zeros((N, q))
-    Var_x = np.zeros((N, q, q))
-    for n in range(N - 1):
-        t = min(n, 1)
-        y0 = ys_[n].reshape(s, 1)
-        y1 = ys_[n + 1].reshape(s, 1)
-        means = np.zeros((K, K, q, 1))
-        ex = np.zeros((q, 1))
-        for j in range(K):
-            for k in range(K):
-                nu = y1 - (C[k] @ m_read[n, j] + D[k] @ y0 + bY[k])
-                means[j, k] = m_read[n, j] + W[t][j][k] @ nu
-                ex += gamma_pair[n, j, k] * means[j, k]
-        vx = np.zeros((q, q))
-        for j in range(K):
-            for k in range(K):
-                d = means[j, k] - ex
-                vx += gamma_pair[n, j, k] * (P_corr[t][j][k] + d @ d.T)
-        E_x[n] = ex.ravel()
-        Var_x[n] = vx
+    def mean(j, k):  # corrected mean of X_n given the pair (j, k), all n at once
+        nu = _pair_innovation(params, ys_, m_read, j, k)
+        return m_read[:-1, j] + (W[t, j, k] @ nu[..., None])[..., 0]
+
+    # Pair by pair: arrays (N, q, q) at most, as the result, not (N, K, K, q).
+    E_x, Var_x = np.zeros((N, q)), np.zeros((N, q, q))
+    for j, k in np.ndindex(K, K):
+        E_x[:-1] += gamma_pair[:, j, k, None] * mean(j, k)
+    for j, k in np.ndindex(K, K):
+        d = mean(j, k) - E_x[:-1]
+        Var_x[:-1] += gamma_pair[:, j, k, None, None] * (
+            P_corr[t, j, k] + d[:, :, None] * d[:, None, :]
+        )
     # n = N : no future — filtered read-out under the smoothed (= filtered) marginal
-    t = min(N - 1, 1)
-    ex = np.zeros((q, 1))
-    for j in range(K):
-        ex += gamma[N - 1, j] * m_read[N - 1, j]
-    vx = np.zeros((q, q))
-    for j in range(K):
-        d = m_read[N - 1, j] - ex
-        vx += gamma[N - 1, j] * (P_slices[t][j] + d @ d.T)
-    E_x[N - 1] = ex.ravel()
-    Var_x[N - 1] = vx
+    E_x[-1:], Var_x[-1:] = _reweight(gamma[-1:], m_read[-1:], P_slices[1][None])
     return E_x, Var_x, gamma, log_lik
 
 
@@ -481,9 +409,9 @@ def regime_smoother(params, ys, kernel: str = "ab"):
     ys_ = np.asarray(ys, dtype=float).reshape(-1, params.s)
     la, log_ker = _build_chain(params, ys_, kernel)
     if ys_.shape[0] == 1:
-        gamma = np.exp(la - _logsumexp(la))[None, :]
+        gamma = np.exp(la - _lse(la))[None, :]
         gamma /= gamma.sum()
-        return gamma, log_ker, _logsumexp(la)
+        return gamma, log_ker, _lse(la)
     _warn_off_family(params, kernel)
     return _forward_backward(la, log_ker)
 
@@ -499,16 +427,9 @@ def chain_log_likelihood(params, ys, kernel: str = "ab"):
     ys_ = np.asarray(ys, dtype=float).reshape(-1, params.s)
     la, log_ker = _build_chain(params, ys_, kernel)
     if ys_.shape[0] == 1:
-        return _logsumexp(la)
+        return _lse(la)
     _warn_off_family(params, kernel)
-    log_lik = _logsumexp(la)
-    lalpha = la - log_lik
-    for lk in log_ker:  # in log, as in _forward_backward: a forbidden transition is log 0
-        lv = _lse(lalpha[:, None] + lk, axis=0)
-        cn = _logsumexp(lv)
-        lalpha = lv - cn
-        log_lik += cn
-    return log_lik
+    return _forward(la, log_ker)[1]
 
 
 def family_lrt(params_h0, params_h1, ys, kernel_h0: str = "c0", kernel_h1: str = "lag1"):
@@ -543,55 +464,34 @@ def reweight_smoother(params, ys):
     if isinstance(params, PairGSSParams):
         return _reweight_smoother_pair(params, ys)
     K, q, s = params.K, params.q, params.s
-    dim = q + s
     ys_ = np.asarray(ys, dtype=float).reshape(-1, s)
     N = ys_.shape[0]
-    H = _obs_matrix(q, s)
     log_P = _log0(params.P)
-    F = [params.f_matrix.F(k) for k in range(K)]
-    b = [params.b(k).reshape(dim, 1) for k in range(K)]
-    SW = [params.noise_cov.Sigma_W(k) for k in range(K)]
+    F = np.array([params.f_matrix.F(k) for k in range(K)])
+    b = np.array([params.b(k).reshape(-1, 1) for k in range(K)])
+    SW = np.array([params.noise_cov.Sigma_W(k) for k in range(K)])
 
     # forward: IMM bank of per-regime filtered summaries (exact under C≡0)
-    zs, Ps = [None] * K, [None] * K
-    la = np.zeros(K)
-    pi0 = _pi0(params)
-    y0 = ys_[0].reshape(s, 1)
-    for k in range(K):
-        z, Pc, ll = _kalman_exact_y_update(
-            params.mu_z0(k).reshape(dim, 1), params.Sigma_z0(k), y0, H
-        )
-        zs[k], Ps[k] = z, Pc
-        la[k] = float(_log0(pi0[k]) + ll)
-    lal = la - _logsumexp(la)  # in log: a regime of probability exp(-1000) can come back
-    xs = np.zeros((N, K, q))
-    Pxs = np.zeros((N, K, q, q))
-    for k in range(K):
-        xs[0, k] = zs[k][:q, 0]
-        Pxs[0, k] = Ps[k][:q, :q]
+    z, P, la = _initial_update(params, ys_)
+    lal = la - _lse(la)  # in log: a regime of probability exp(-1000) can come back
+    xs, Pxs = np.zeros((N, K, q)), np.zeros((N, K, q, q))
+    xs[0], Pxs[0] = z[:, :q, 0], P[:, :q, :q]
     for n in range(1, N):
-        yn = ys_[n].reshape(s, 1)
-        nzs, nPs, nla = [None] * K, [None] * K, np.zeros(K)
         lcbar, mix = _collapse_log(lal[:, None] + log_P)
-        for k in range(K):
-            w = mix[:, k]
-            z0 = sum(w[j] * zs[j] for j in range(K))
-            P0 = sum(w[j] * (Ps[j] + (zs[j] - z0) @ (zs[j] - z0).T) for j in range(K))
-            z_pred = F[k] @ z0 + b[k]
-            P_pred = F[k] @ P0 @ F[k].T + SW[k]
-            nzs[k], nPs[k], ll = _kalman_exact_y_update(z_pred, 0.5 * (P_pred + P_pred.T), yn, H)
-            nla[k] = float(lcbar[k] + ll)
-        zs, Ps = nzs, nPs
-        lal = nla - _logsumexp(nla)
-        for k in range(K):
-            xs[n, k] = zs[k][:q, 0]
-            Pxs[n, k] = Ps[k][:q, :q]
+        z0 = np.einsum("jk,jab->kab", mix, z)
+        d = z[:, None] - z0  # (j, k)
+        P0 = np.einsum("jk,jkab->kab", mix, P[:, None] + d * d.swapaxes(-1, -2))
+        P_pred = F @ P0 @ F.swapaxes(-1, -2) + SW
+        z, P, ll = _kalman_exact_y_update(F @ z0 + b, P_pred, ys_[n].reshape(s, 1))
+        nla = lcbar + ll
+        lal = nla - _lse(nla)
+        xs[n], Pxs[n] = z[:, :q, 0], P[:, :q, :q]
 
     # backward: smoothed regime posterior, then reweight
     if N == 1:
-        gamma = np.exp(la - _logsumexp(la))[None, :]
+        gamma = np.exp(la - _lse(la))[None, :]
         gamma /= gamma.sum()
-        log_lik = _logsumexp(la)
+        log_lik = _lse(la)
     else:
         _warn_off_family(params, "c0")
         gamma, _, log_lik = _forward_backward(la, _log_kernel_c0(params, ys_))
@@ -623,7 +523,7 @@ def _reweight_smoother_pair(params, ys):
         _, xs[n], Pxs[n] = filt.regime_summaries()
     la, log_ker = _build_chain(params, ys_, "c0")  # GSSFilter has warned if C != 0
     if N == 1:
-        log_lik = _logsumexp(la)
+        log_lik = _lse(la)
         gamma = np.exp(la - log_lik)[None, :]
     else:
         gamma, _, log_lik = _forward_backward(la, log_ker)
@@ -647,7 +547,7 @@ def constant_gain_smoother(params, ys):
     ys_ = np.asarray(ys, dtype=float).reshape(-1, s)
     m0, P0, la = _first_slice(params, ys_)
     if ys_.shape[0] == 1:
-        return _single_step_result(params, m0, P0, la)
+        return _single_step_result(m0, P0, la)
     _warn_off_family(params, "ab")
     _, Gam, _ = _slaving(params)
     m_read = _readout_ab(params, ys_, m0)
@@ -669,23 +569,16 @@ def lag1_constant_gain_smoother(params, ys):
     ys_ = np.asarray(ys, dtype=float).reshape(-1, s)
     m0, P0, la = _first_slice(params, ys_)
     if ys_.shape[0] == 1:
-        return _single_step_result(params, m0, P0, la)
+        return _single_step_result(m0, P0, la)
     _warn_off_family(params, "lag1")
     _, Gam, _ = _slaving(params)
     m_read = _readout_lag1(params, ys_, m0)
     return _pair_smoother(params, ys_, m_read, [P0, np.stack(Gam)], la)
 
 
-def _single_step_result(params, m0, P0, la):
+def _single_step_result(m0, P0, la):
     """N = 1 degenerate case: smoothing is filtering on the first slice."""
-    q = params.q
-    gamma = np.exp(la - _logsumexp(la))[None, :]
+    gamma = np.exp(la - _lse(la))[None, :]
     gamma /= gamma.sum()
-    ex = np.zeros((q, 1))
-    for k in range(params.K):
-        ex += gamma[0, k] * m0[k]
-    vx = np.zeros((q, q))
-    for k in range(params.K):
-        d = m0[k] - ex
-        vx += gamma[0, k] * (P0[k] + d @ d.T)
-    return ex.T.copy(), vx[None, :, :], gamma, _logsumexp(la)
+    E_x, Var_x = _reweight(gamma, m0[None, ..., 0], P0[None])
+    return E_x, Var_x, gamma, float(_lse(la))

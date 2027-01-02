@@ -129,6 +129,7 @@ import warnings
 
 import numpy as np
 import pandas as pd
+from scipy.sparse.linalg import ArpackError, LinearOperator, eigs, gmres
 
 from awesometmc.classes.GSSParams import GSSParams
 from awesometmc.classes.GSSSimulator import GSSSimulator
@@ -1114,25 +1115,19 @@ class GSSFilter:
         sim = GSSSimulator(p, N=N, seed=seed, u=u)
 
         sim_rows: list[list] = []
-        filter_rows: list[dict] = []
+        est: list[tuple] = []
+        xs: list[np.ndarray] = []
         t0 = time.perf_counter()
 
         for n, r, x, y in sim:
             result = self.step(y, u=(u[n] if has_u else None))
-            e_x = result.E_x.ravel()
-            var_x = result.Var_x.diagonal()
+            est.append(self._row(result))
+            xs.append(x.ravel())
 
             row_sim = [n, r] + x.ravel().tolist() + y.ravel().tolist()
             if has_u:
                 row_sim += u[n].tolist()
             sim_rows.append(row_sim)
-
-            row: dict = {"n": n}
-            row.update({f"E_x_{i}": float(e_x[i]) for i in range(q)})
-            row.update({f"V_x_{i}": float(var_x[i]) for i in range(q)})
-            row.update({f"p_r_{k}": float(result.pi[k]) for k in range(p.K)})
-            row["sq_err"] = float(np.sum((x.ravel() - e_x) ** 2))
-            filter_rows.append(row)
 
         logger.info("Filter complete: %d steps in %.3f s.", N, time.perf_counter() - t0)
 
@@ -1153,7 +1148,23 @@ class GSSFilter:
                 writer.writerows(sim_rows)
             logger.info("Simulation CSV: %s", sim_path)
 
-        return sim_path, pd.DataFrame(filter_rows)
+        return sim_path, self._frame(np.arange(N), est, np.array(xs))
+
+    @staticmethod
+    def _row(result: FilterResult) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        return result.E_x.ravel(), result.Var_x.diagonal(), result.pi
+
+    def _frame(self, n, est: list[tuple], x: np.ndarray | None) -> pd.DataFrame:
+        """Table of the estimates: n, E_x_*, V_x_*, p_r_*, and sq_err if x (N, q) is known."""
+        q, K = self._p.q, self._p.K
+        E_x, V_x, pi = (np.array(a) for a in zip(*est))
+        cols = {"n": n}
+        cols.update({f"E_x_{i}": E_x[:, i] for i in range(q)})
+        cols.update({f"V_x_{i}": V_x[:, i] for i in range(q)})
+        cols.update({f"p_r_{k}": pi[:, k] for k in range(K)})
+        if x is not None:
+            cols["sq_err"] = np.sum((x - E_x) ** 2, axis=1)
+        return pd.DataFrame(cols)
 
     def _filter_df(self, df_in: pd.DataFrame) -> pd.DataFrame:
         """Internal helper: filter from an already-loaded DataFrame."""
@@ -1180,24 +1191,13 @@ class GSSFilter:
         if "n" in df_in.columns and (problem := step_problem(df_in["n"])):
             logger.warning("%s: the filter takes the rows as consecutive steps.", problem)
 
-        rows: list[dict] = []
-        for _, row_in in df_in.iterrows():
-            y = row_in[y_cols].to_numpy(dtype=float).reshape(-1, 1)
-            u = row_in[u_cols].to_numpy(dtype=float) if has_u else None
-            result = self.step(y, u=u)
-            e_x = result.E_x.ravel()
-            var_x = result.Var_x.diagonal()
-
-            row: dict = {"n": int(row_in["n"]) if "n" in row_in.index else result.n}
-            row.update({f"E_x_{i}": float(e_x[i]) for i in range(q)})
-            row.update({f"V_x_{i}": float(var_x[i]) for i in range(q)})
-            row.update({f"p_r_{k}": float(result.pi[k]) for k in range(p.K)})
-            if has_x:
-                x_true = row_in[x_cols].to_numpy(dtype=float)
-                row["sq_err"] = float(np.sum((x_true - e_x) ** 2))
-            rows.append(row)
-
-        return pd.DataFrame(rows)
+        if df_in.empty:
+            return pd.DataFrame()
+        ys = df_in[y_cols].to_numpy(dtype=float)
+        us = df_in[u_cols].to_numpy(dtype=float) if has_u else [None] * len(ys)
+        est = [self._row(self.step(y, u=u)) for y, u in zip(ys, us)]
+        n = df_in["n"].to_numpy().astype(int) if "n" in df_in.columns else np.arange(len(ys))
+        return self._frame(n, est, df_in[x_cols].to_numpy(dtype=float) if has_x else None)
 
     # ------------------------------------------------------------------
     # Properties / repr
@@ -1284,6 +1284,52 @@ def _sym(M: np.ndarray) -> np.ndarray:
     return 0.5 * (M + M.T)
 
 
+DENSE_MAX = 500  # largest linear system of _stationary_moments solved with its matrix
+
+
+def _second_moment_system(p_rev, H):
+    """The operator T: W(k) → Σ_j p_rev[j,k] H[k,j] W(j) H[k,j]^T on K matrices (r, r).
+
+    Returns its spectral radius and the function q → (I − T)⁻¹ q. Up to DENSE_MAX unknowns,
+    or if the iterations fail, both use the matrix of T; above, Krylov iterations.
+    """
+    K, r = H.shape[0], H.shape[-1]
+    n = K * r**2
+
+    def matrix():
+        T = np.einsum("jk,kjac,kjbd->kabjcd", p_rev, H, H, optimize=True)
+        return T.reshape(n, n)
+
+    def dense_solve(q):
+        return np.linalg.solve(np.eye(n) - matrix(), q)
+
+    def apply(w):
+        HWH = H @ w.reshape(K, r, r) @ H.swapaxes(-1, -2)  # (k, j)
+        return np.einsum("jk,kjab->kab", p_rev, HWH).ravel()
+
+    def krylov_solve(q):
+        w, residual = np.zeros(n), q
+        for _ in range(3):  # iterative refinement: each pass gains at least 6 digits
+            op = LinearOperator((n, n), lambda x: x - apply(x), dtype=float)
+            dw, info = gmres(op, residual, rtol=1e-6, maxiter=100)
+            if info:
+                return dense_solve(q)
+            w = w + dw
+            residual = q - (w - apply(w))
+        return w
+
+    if n > DENSE_MAX:
+        v0 = np.tile(np.eye(r), (K, 1, 1)).ravel()  # the leading eigenvector is a covariance
+        try:
+            lam = eigs(
+                LinearOperator((n, n), apply, dtype=float), 1, v0=v0, return_eigenvectors=False
+            )
+            return float(np.abs(lam).max()), krylov_solve
+        except ArpackError:  # e.g. T = 0
+            pass
+    return float(np.abs(np.linalg.eigvals(matrix())).max()), dense_solve
+
+
 def _stationary_moments(p_rev, F, b, SW):
     """Regime means and centred covariances of Z_{n+1} = F_k Z_n + b_k + W at stationarity.
 
@@ -1306,9 +1352,7 @@ def _stationary_moments(p_rev, F, b, SW):
     r = max(1, int((sv > 1e-14 * sv.max()).sum(axis=1).max()))
     L, R = U[:, :, :r] * sv[:, None, :r], R[:, :r]  # (K, d, r), (K, r, d)
     H = R[:, None] @ L  # (k, j): R_k L_j
-    T2 = np.einsum("jk,kjac,kjbd->kabjcd", p_rev, H, H, optimize=True)
-    T2 = T2.reshape(K * r**2, K * r**2)
-    radius = float(np.abs(np.linalg.eigvals(T2)).max())
+    radius, solve = _second_moment_system(p_rev, H)
     # Margin: the eigenvalue 1 of an integrated model is computed up to ~1e-5.
     if radius >= 1.0 - 1e-4:
         return radius, None, None
@@ -1317,8 +1361,7 @@ def _stationary_moments(p_rev, F, b, SW):
     dev = mu[:, None] - np.einsum("jk,ja->ka", p_rev, mu)  # (j, k): µ(j) − µ̄_k
     Q = np.einsum("jk,jab->kab", p_rev, SW) + np.einsum("jk,jka,jkb->kab", p_rev, dev, dev)
     Q = R @ Q @ R.swapaxes(-1, -2)
-    W = np.linalg.solve(np.eye(K * r**2) - T2, Q.ravel()).reshape(K, r, r)
-    Sig = L @ W @ L.swapaxes(-1, -2) + SW
+    Sig = L @ solve(Q.ravel()).reshape(K, r, r) @ L.swapaxes(-1, -2) + SW
     return radius, mu * sd, _sym_stack(Sig) * np.outer(sd, sd)
 
 

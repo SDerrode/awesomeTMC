@@ -390,7 +390,7 @@ def _time_filter(params, ys, mode, repeats=1):
     return best
 
 
-DIM_SPEED = 8  # state dimension of the sequence-length panel: past the GPB2 crossover
+DIM_SPEED = 8  # state dimension of the sequence-length panel
 DIMS_SPEED = [1, 2, 4, 8, 16, 32, 48, 64]
 N_DIM_SWEEP = 800
 
@@ -406,19 +406,18 @@ def exp_speed(outdir: Path) -> dict:
     kernel evaluations, each a matvec plus a log-pdf against a pre-factorised
     precision, then K affine read-outs -- against O(K^2 (q+s)^3) for GPB2, whose K^2
     Kalman updates each propagate a covariance. That is a quadratic-vs-cubic gap.
-    Do NOT claim it is visible in these timings: a ~140 us/step interpreter overhead
-    dominates the arithmetic over the whole reachable range, so the fitted exponents
-    (~0.1 and ~0.9 over q>=8) measure the overhead, not the algorithms, and ngh_kf's
-    near-flatness at small q is an artefact of it. What the timings do establish is a
-    ratio that widens monotonically (0.92x at q=1, 1.30x at q=8, 6.17x at q=64) and
-    keeps widening.
+    Do NOT read these orders off the timings: a fixed interpreter overhead of about
+    20 us/step dominates ngh_kf up to q = 16, so the fitted exponents over q >= 8 (~0.4
+    and ~1.1) are below the operation counts. What the timings do establish is a ratio
+    GPB2 / ngh_kf of about 3 for a small state, which widens from q = 4 on (3.7x at q = 8,
+    7x at q = 32, 16x at q = 64).
 
     Baselines are the literature filters: GPB2 (order 2) returns the *same* exact
     posterior as the proposed filter on an AB model, so it is the honest cost
     comparison; the order-1 pairwise IMM is cheaper but only approximate (exact iff
     C=0).
     """
-    # ---- (a) wall time vs N, at a state dimension past the crossover -------------
+    # ---- (a) wall time vs N -------------------------------------------------------
     params = ab_model_dim(DIM_SPEED)
     Ns = [200, 500, 1000, 2000, 5000, 10000, 20000]
     _, _, ys_full = _simulate(params, max(Ns), seed=7)
@@ -473,6 +472,7 @@ def exp_speed(outdir: Path) -> dict:
     ax2.set_ylabel(r"wall time [$\mu$s/step]")
     ax2.set_title("(b) no covariance propagated: cost vs $q$")
     ax2.legend(fontsize=7)
+    fig.tight_layout()
     fig.savefig(outdir / "figures" / "e2_speed.pdf")
     plt.close(fig)
 
