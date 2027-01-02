@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`smoothing_exactness` S14**: the exact EM of the {C ≡ 0} family (identity with the K^N-path E-step,
+  monotone ascent, flat state block) and the exact likelihood-ratio test between the two families (AUC).
+
+### Fixed
+- **`fit_em_c0`** maximizes log p(y_2:N | y_1), with the regime law ω = p(r_1 | y_1) as a free parameter
+  (new field `EMC0Result.omega`). With the stationary initial law the likelihood could decrease on short
+  records (−11.9 → −55.9 in one iteration). **`log_liks` is now this conditional likelihood.**
+- **`smoothing_exactness`**: log 0 = −∞ instead of log 1e-300, so that an outlier no longer makes a
+  forbidden transition win (K² embedding). The published numbers are unchanged.
+
 ### Changed
 - **GUI, density tab**: the three plotting functions (s = 1, s = 2, s > 2) share one marginal-panel
   method; at s = 1 the legend now uses the same "μ, σ" format as the other cases.

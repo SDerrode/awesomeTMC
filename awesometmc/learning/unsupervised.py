@@ -29,11 +29,14 @@ The M-step is a closed-form weighted affine regression per arrival regime.
 
 Conventions
 -----------
-The initial law of the chain is the per-regime *stationary* law implied by
-the current θ (recomputed at every iteration, matching the repository-wide
-stationary-init convention); its θ-dependence is dropped in the M-step, the
-standard simplification for switching AR estimation — monotonicity of the
-likelihood is asserted empirically in the tests.
+The likelihood maximized is conditional on the first observation,
+log p(y_{2:N} | y_1), and the regime law at n = 1, ω = p(r_1 | y_1), is a free
+parameter updated by the smoothed posterior γ_1. The M-step is then the exact
+maximizer of the EM auxiliary function, so that the likelihood never decreases.
+(With an initial law tied to θ — the stationary one, or π(P) alone — a
+closed-form M-step ignores that term and the likelihood can go down.) The
+likelihood is linear in ω: its estimate tends to a vertex and carries no more
+information than one observation.
 """
 
 from __future__ import annotations
@@ -47,7 +50,8 @@ from scipy.cluster.vq import kmeans2
 from awesometmc.classes.FMatrix import FMatrix
 from awesometmc.classes.GSSParams import GSSParams
 from awesometmc.classes.NoiseCovariance import GSSNoiseCovariance
-from awesometmc.filter.gss_smoother import _forward_backward, _logsumexp
+from awesometmc.filter.gss_filter import _log0
+from awesometmc.filter.gss_smoother import _forward_backward
 from awesometmc.learning.semi_supervised import _log_mvn_batch
 from awesometmc.learning.supervised import _nearest_spd
 
@@ -68,16 +72,21 @@ class EMC0Result:
         A valid GSS model carrying the fitted chain (P, D_r, b^Y_r, Σ_V(r))
         with a *declared-nuisance* state block (A = B = 0, b^X = 0, Σ_U = I,
         Δ = 0) and the stationary initial law — ready for ``GSSFilter``, the
-        smoothers and the LRT.
+        smoothers and the LRT. Because of that initial law,
+        ``chain_log_likelihood(params, ys, "c0")`` is log p(y_{1:N}) and does not
+        give back ``log_liks``.
     P, D, bY, SV : ndarray / lists
         The chain parameters themselves (transition matrix and per-regime
         AR blocks).
     log_liks : list of float
-        Observed-chain log-likelihood at the *start* of each iteration.
+        Conditional log-likelihood log p(y_{2:N} | y_1) at the *start* of each
+        iteration (non-decreasing).
     n_iter : int
         Number of EM iterations performed.
     converged : bool
         True when the last increment fell below ``tol``.
+    omega : ndarray (K,)
+        Fitted regime law at the first instant, p(r_1 | y_1).
     """
 
     params: GSSParams
@@ -88,6 +97,7 @@ class EMC0Result:
     log_liks: list
     n_iter: int
     converged: bool
+    omega: np.ndarray
 
 
 # ---------------------------------------------------------------------------
@@ -146,25 +156,16 @@ def _chain_stationary(P, D, bY, SV, n_iter: int = 1000, tol: float = 1e-13):
 # ---------------------------------------------------------------------------
 # E- and M-steps
 # ---------------------------------------------------------------------------
-def _estep(ys_, P, D, bY, SV):
-    """Exact posteriors of the observed chain: (gamma, xi, log_lik)."""
+def _estep(ys_, omega, P, D, bY, SV):
+    """Exact posteriors of the observed chain given y_1, with ω = p(r_1 | y_1):
+    (gamma, xi, log p(y_{2:N} | y_1))."""
     N, s = ys_.shape
     K = P.shape[0]
-    pi, muY, SigY = _chain_stationary(P, D, bY, SV)
-    la = np.zeros(K)
-    for k in range(K):
-        la[k] = float(
-            np.log(pi[k] + 1e-300) + _log_mvn_batch(ys_[0][None, :], muY[k].ravel(), SigY[k])[0]
-        )
-    if N == 1:
-        gamma = np.exp(la - _logsumexp(la))[None, :]
-        return gamma / gamma.sum(), np.zeros((0, K, K)), _logsumexp(la)
     emis = np.zeros((N - 1, K))
     for k in range(K):
         resid = ys_[1:] - ys_[:-1] @ D[k].T - bY[k].ravel()[None, :]
         emis[:, k] = _log_mvn_batch(resid, np.zeros(s), SV[k])
-    log_ker = np.log(P + 1e-300)[None, :, :] + emis[:, None, :]
-    return _forward_backward(la, log_ker)
+    return _forward_backward(_log0(omega), _log0(P)[None, :, :] + emis[:, None, :])
 
 
 def _mstep(ys_, gamma, xi, prev):
@@ -293,8 +294,9 @@ def fit_em_c0(
         Number of regimes.
     theta0 : tuple (P, D, bY, SV), optional
         Starting chain parameters (lists of per-regime arrays). Defaults to a
-        k-means hard-assignment start on the lag pairs.
-    max_iter, tol : EM stopping rule on the log-likelihood increment.
+        k-means hard-assignment start on the lag pairs. The regime law ω at
+        the first instant always starts uniform.
+    max_iter, tol : EM stopping rule on the increment of log p(y_{2:N} | y_1).
     seed : int
         Seed of the k-means start (unused when ``theta0`` is given).
 
@@ -306,13 +308,14 @@ def fit_em_c0(
     ys_ = np.asarray(ys, dtype=float)
     ys_ = ys_.reshape(ys_.shape[0], -1)
     theta = theta0 if theta0 is not None else _kmeans_init(ys_, K, seed)
+    omega = np.full(K, 1.0 / K)
     log_liks: list[float] = []
     converged = False
     n_iter = 0
     for n_iter in range(1, max_iter + 1):
-        gamma, xi, ll = _estep(ys_, *theta)
+        gamma, xi, ll = _estep(ys_, omega, *theta)
         log_liks.append(float(ll))
-        theta = _mstep(ys_, gamma, xi, theta)
+        omega, theta = gamma[0], _mstep(ys_, gamma, xi, theta)
         if len(log_liks) >= 2 and abs(log_liks[-1] - log_liks[-2]) < tol:
             converged = True
             break
@@ -326,4 +329,5 @@ def fit_em_c0(
         log_liks=log_liks,
         n_iter=n_iter,
         converged=converged,
+        omega=omega,
     )

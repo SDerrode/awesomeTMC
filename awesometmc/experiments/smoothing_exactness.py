@@ -1,6 +1,6 @@
 """Machine-precision checks of the exact fixed-interval smoothers (smoothing paper).
 
-Thirteen experiments back the numbers quoted in the exact-smoothing paper
+Fourteen experiments back the numbers quoted in the exact-smoothing paper
 (manuscrits/papiers/exact-smoothing):
 
 S1  Smoothed regime posterior, exact and O(N K^2) on both families: the HMM
@@ -121,6 +121,14 @@ S13 Classical collapsed smoothers (exactness domains, the analogue for the
     included, where S11 found no state smoother) and on {C==0} with the IMM
     bank: the domain of its forward filter, the terminal-point bound.
 
+S14 Statistical applications.  (a) The EM of the {C==0} family from Y only
+    (learning.unsupervised), which maximizes log p(y_{2:N} | y_1) with
+    omega = p(r_1 | y_1) free: identity of its iterates with those of the
+    K^N-path E-step; monotone ascent on many short records and random starts,
+    against the same EM with an initial law tied to theta; likelihood flat in
+    the state block.  (b) The exact likelihood-ratio test of {C==0}, A = 0
+    against the slaved family {A==MC} with coupling c: AUC over (c, N).
+
 Ground truth is the exact K^N path smoother: one conditional pair Kalman
 filter + RTS smoother per regime path, the paths weighted by their exact
 posterior p(path | y_{1:N}).  Errors are normalized sup-norm deviations,
@@ -129,6 +137,7 @@ enumeration for pair-dependent models (transition indexed by (r_n, r_{n+1})),
 which also returns the filtered and the regime-conditional summaries.
 
 Run:  python -m awesometmc.experiments.smoothing_exactness
+S14 alone:  python -c "from awesometmc.experiments.smoothing_exactness import *; exp_em_c0(); exp_family_lrt()"
 """
 
 from __future__ import annotations
@@ -161,6 +170,9 @@ from awesometmc.experiments.reference_filters import (
     imm_bank,
 )
 from awesometmc.experiments.study import _simulate, with_stationary_init
+from awesometmc.filter.gss_filter import _log0
+from awesometmc.filter.gss_smoother import chain_log_likelihood, family_lrt
+from awesometmc.learning.unsupervised import _chain_stationary, _estep, _mstep, _stationary_pi
 
 N_SEEDS = 15  # exact path smoother costs K^N per seed -- keep moderate
 
@@ -189,14 +201,14 @@ def exact_path_smoother(params, ys):
     for path in product(range(K), repeat=N):
         k0 = path[0]
         z, P, ll = _kalman_exact_y_update(mu0[k0], S0[k0], ys[0].reshape(s, 1), H)
-        lw = float(np.log(params.pi0[k0] + 1e-300) + ll)
+        lw = float(_log0(params.pi0[k0]) + ll)
         zf, Pf, zp, Pp = [z], [P], [None], [None]
         for n in range(1, N):
             k = path[n]
             zpr = F[k] @ zf[-1] + b[k]
             Ppr = F[k] @ Pf[-1] @ F[k].T + SW[k]
             z, P, ll = _kalman_exact_y_update(zpr, Ppr, ys[n].reshape(s, 1), H)
-            lw += float(np.log(params.P[path[n - 1], k] + 1e-300)) + ll
+            lw += float(_log0(params.P[path[n - 1], k])) + ll
             zf.append(z)
             Pf.append(P)
             zp.append(zpr)
@@ -262,7 +274,7 @@ def _alpha1(params, ys):
         mY = (H @ params.mu_z0(k).reshape(q + s, 1)).ravel()
         SY = H @ params.Sigma_z0(k) @ H.T
         r = y1 - mY
-        la[k] = np.log(params.pi0[k] + 1e-300) - 0.5 * (
+        la[k] = _log0(params.pi0[k]) - 0.5 * (
             r @ np.linalg.solve(SY, r) + np.log(np.linalg.det(2 * np.pi * SY))
         )
     a = np.exp(la - la.max())
@@ -492,13 +504,13 @@ def exact_regime_smoother(params, ys):
         z, P, ll = _kalman_exact_y_update(
             params.mu_z0(k0).reshape(dim, 1), params.Sigma_z0(k0), ys[0].reshape(s, 1), H
         )
-        lw = float(np.log(params.pi0[k0] + 1e-300) + ll)
+        lw = float(_log0(params.pi0[k0]) + ll)
         for n in range(1, N):
             k = path[n]
             zpr = F[k] @ z + b[k]
             Ppr = F[k] @ P @ F[k].T + SW[k]
             z, P, ll = _kalman_exact_y_update(zpr, Ppr, ys[n].reshape(s, 1), H)
-            lw += float(np.log(params.P[path[n - 1], k] + 1e-300)) + ll
+            lw += float(_log0(params.P[path[n - 1], k])) + ll
         lws.append(lw)
         paths.append(path)
     lws = np.array(lws)
@@ -662,7 +674,7 @@ def hbh_smoother(params, ys, diffuse=1e8, variant="pair"):
         )
         zs.append(z)
         Ps.append(P)
-        la[k] = np.log(params.pi0[k] + 1e-300) + ll
+        la[k] = _log0(params.pi0[k]) + ll
     al = np.exp(la - la.max())
     al /= al.sum()
     zf[0], Pf[0], alf[0] = np.array(zs), np.array(Ps), al
@@ -678,7 +690,7 @@ def hbh_smoother(params, ys, diffuse=1e8, variant="pair"):
             z, P, ll = _kalman_exact_y_update(F[k] @ z0 + b[k], F[k] @ P0 @ F[k].T + SW[k], y, H)
             nzs.append(z)
             nPs.append(P)
-            nla[k] = np.log(cbar + 1e-300) + ll
+            nla[k] = _log0(cbar) + ll
         zs, Ps = nzs, nPs
         al = np.exp(nla - nla.max())
         al /= al.sum()
@@ -708,7 +720,7 @@ def hbh_smoother(params, ys, diffuse=1e8, variant="pair"):
         # the exact-y measurement update with y_n (HBH order: mix first)
         nzb, nPb, nlm = np.zeros_like(zb), np.zeros_like(Pb), np.zeros(K)
         for j in range(K):
-            lw = np.array([np.log(params.P[j, k] + 1e-300) + lm[k] for k in range(K)])
+            lw = np.array([_log0(params.P[j, k]) + lm[k] for k in range(K)])
             mx = lw.max()
             w = np.exp(lw - mx)
             tot = w.sum()
@@ -740,16 +752,14 @@ def hbh_smoother(params, ys, diffuse=1e8, variant="pair"):
                     Djk = Pf[n, j] + Ppr_all[n, k]
                     d = (zpr_all[n, k] - zf[n, j]).ravel()
                     _, logdet = np.linalg.slogdet(2 * np.pi * Djk)
-                    lw[k] = np.log(params.P[j, k] + 1e-300) - 0.5 * (
-                        d @ np.linalg.solve(Djk, d) + logdet
-                    )
+                    lw[k] = _log0(params.P[j, k]) - 0.5 * (d @ np.linalg.solve(Djk, d) + logdet)
                     G = Pf[n, j] @ np.linalg.inv(Djk)
                     zpair[k] = zf[n, j] + G @ (zpr_all[n, k] - zf[n, j])
                 mx = lw.max()
                 w = np.exp(lw - mx)
                 tot = w.sum()
                 zsm[j] = sum((w[k] / tot) * zpair[k] for k in range(K))
-                lwt[j] = np.log(alf[n, j] + 1e-300) + mx + np.log(tot)
+                lwt[j] = _log0(alf[n, j]) + mx + np.log(tot)
         else:
             # their alternate n-smoother scheme (Section V), with the
             # backward likelihood mass restored in the mode weights
@@ -758,9 +768,7 @@ def hbh_smoother(params, ys, diffuse=1e8, variant="pair"):
                 d = (zbp_all[n, j] - zf[n, j]).ravel()
                 _, logdet = np.linalg.slogdet(2 * np.pi * Psum)
                 lwt[j] = (
-                    np.log(alf[n, j] + 1e-300)
-                    + lmp_all[n, j]
-                    - 0.5 * (d @ np.linalg.solve(Psum, d) + logdet)
+                    _log0(alf[n, j]) + lmp_all[n, j] - 0.5 * (d @ np.linalg.solve(Psum, d) + logdet)
                 )
                 G = Pf[n, j] @ np.linalg.inv(Psum)
                 zsm[j] = zf[n, j] + G @ (zbp_all[n, j] - zf[n, j])
@@ -988,9 +996,9 @@ def fixed_lag_collapsed_smoother(params, ys, L, bank="gpb2"):
             j = win[0]
             mu0, zt = zs[n, j].copy(), zs[n, j].copy()
             P00, P0t, Ptt = Ps[n, j].copy(), Ps[n, j].copy(), Ps[n, j].copy()
-            lw = np.log(alpha[n, j] + 1e-300)
+            lw = _log0(alpha[n, j])
             for t, k in enumerate(win[1:]):
-                lw += np.log(params.P[win[t], k] + 1e-300)
+                lw += _log0(params.P[win[t], k])
                 zt = F[k] @ zt + b[k]
                 Ptt = F[k] @ Ptt @ F[k].T + SW[k]
                 P0t = P0t @ F[k].T
@@ -1005,7 +1013,7 @@ def fixed_lag_collapsed_smoother(params, ys, L, bank="gpb2"):
                 P0t = P0t - K0 @ S @ Kt.T
                 Ptt = Ptt - Kt @ S @ Kt.T
                 lw -= 0.5 * float((e.T @ Si @ e)[0, 0] + np.log(np.linalg.det(2 * np.pi * S)))
-            lws.append(lw + np.log(beta[m, win[-1]] + 1e-300))
+            lws.append(lw + _log0(beta[m, win[-1]]))
             mus.append(mu0[:q, 0])
             covs.append(P00[:q, :q])
         w = np.exp(np.array(lws) - max(lws))
@@ -2334,6 +2342,196 @@ def exp_classical_smoothers_cov():
     return out
 
 
+# ---------------------------------------------------------------------------
+# S14: exact EM on {C==0} and exact LRT between the families
+# ---------------------------------------------------------------------------
+def _scalar_chain(P, D, bY, SV):
+    """(P, D_r, b^Y_r, Sigma_V,r) of a scalar chain, in the layout of ``_mstep``."""
+    return (np.array(P, float), *[[np.array([[float(v)]]) for v in x] for x in (D, bY, SV)])
+
+
+EM_TRUE = _scalar_chain([[0.9, 0.1], [0.1, 0.9]], (0.3, 0.7), (0.1, -0.2), (0.20, 0.60))
+EM_START = _scalar_chain([[0.65, 0.35], [0.35, 0.65]], (0.5, 0.5), (0.0, 0.0), (0.35, 0.35))
+
+
+def _path_estep(ys, omega, P, D, bY, SV):
+    """E-step of the scalar chain by enumeration of the K^N regime paths."""
+    K, N = len(omega), len(ys)
+    y = ys.ravel()
+    paths = np.array(list(product(range(K), repeat=N)))
+    d, b, v = (np.array(x).ravel()[paths[:, 1:]] for x in (D, bY, SV))
+    e = y[1:] - d * y[:-1] - b
+    lw = _log0(omega)[paths[:, 0]] + _log0(P)[paths[:, :-1], paths[:, 1:]].sum(1)
+    lw = lw - 0.5 * (np.log(2 * np.pi * v) + e**2 / v).sum(1)
+    w = np.exp(lw - lw.max())
+    ll = float(lw.max() + np.log(w.sum()))
+    w /= w.sum()
+    onehot = np.eye(K)[paths]  # (paths, N, K)
+    gamma = np.einsum("p,pnk->nk", w, onehot)
+    return gamma, np.einsum("p,pnj,pnk->njk", w, onehot[:, :-1], onehot[:, 1:]), ll
+
+
+def _tied_loglik(kind, ys, theta):
+    """(omega, constant) of an initial law tied to theta: the full stationary law
+    of (r_1, y_1), or the stationary law of P alone."""
+    if kind == "pi(P)":
+        return _stationary_pi(theta[0]), 0.0
+    with np.errstate(all="ignore"):  # no stationary law: NaN, the run stops there
+        pi, mu, S = _chain_stationary(*theta)
+        dens = np.array([_gauss(ys[0], mu[k], S[k]) for k in range(len(pi))]) * pi
+        return dens / dens.sum(), float(np.log(dens.sum()))
+
+
+def _em_loglik(kind, ys, theta, n_iter):
+    """Likelihood sequence of the EM under an initial-law convention, stopped when
+    a regime collapses (Sigma_V < 1e-6: the likelihood is unbounded there) or, for
+    the tied law, when theta has no stationary law."""
+    omega, lls = np.full(2, 0.5), []
+    for _ in range(n_iter):
+        cst = 0.0
+        if kind in ("stationary", "pi(P)"):
+            omega, cst = _tied_loglik(kind, ys, theta)
+        gamma, xi, ll = _estep(ys, omega, *theta)
+        if not np.isfinite(ll + cst):
+            return lls, True
+        lls.append(ll + cst)
+        theta = _mstep(ys, gamma, xi, theta)
+        if kind == "free":
+            omega = gamma[0]
+        if min(float(v[0, 0]) for v in theta[3]) < 1e-6:
+            return lls, True
+    return lls, False
+
+
+def exp_em_c0(lengths=(10, 20, 50, 100), n_series=100, n_iter=30):
+    """S14a: the Y-only EM on {C==0}."""
+    true = _gss(
+        EM_TRUE[0], [np.zeros((1, 1))] * 2, [np.zeros((1, 1))] * 2, [np.zeros((1, 1))] * 2,
+        EM_TRUE[1], [np.eye(1)] * 2, [np.zeros((1, 1))] * 2, EM_TRUE[3],
+        b=[np.vstack([[[0.0]], b]) for b in EM_TRUE[2]],
+    )  # fmt: skip
+    print("S14a EM of {C==0} from Y only, log p(y_2:N | y_1), omega = p(r_1 | y_1) free")
+    print("  model: P = [[.9,.1],[.1,.9]], D = (.3,.7), b^Y = (.1,-.2), Sigma_V = (.20,.60)")
+    gap_ll = gap_th = 0.0
+    for sd in range(N_SEEDS):
+        ys = _simulate(true, 10, seed=SEED0 + sd)[2]
+        states = [(np.full(2, 0.5), EM_START)] * 2
+        for _ in range(8):
+            new, lls = [], []
+            for step, (om, th) in zip((_estep, _path_estep), states):
+                g, x, ll = step(ys, om, *th)
+                lls.append(ll)
+                new.append((g[0], _mstep(ys, g, x, th)))
+            states = new
+            gap_ll = max(gap_ll, abs(lls[0] - lls[1]))
+            flat = [np.concatenate([om, *(np.ravel(t) for t in th)]) for om, th in states]
+            gap_th = max(gap_th, float(np.max(np.abs(flat[0] - flat[1]))))
+    print(f"  (1) iterates vs K^N-path E-step (N=10, 8 iterations, {N_SEEDS} series), max gap:")
+    print(f"      log-likelihood {gap_ll:.1e} | parameters {gap_th:.1e}")
+
+    print(f"  (2)-(3) series with a decrease / {n_series} (worst increment), {n_iter} iterations,")
+    print("      random starts; a run stops when a regime collapses (number in brackets):")
+    kinds = ("free", "fixed", "stationary", "pi(P)")
+    print("      N    " + "".join(f"{'omega ' + k:>28s}" for k in kinds))
+    out = {"gap_ll": gap_ll, "gap_theta": gap_th, "drops": {}}
+    for N in lengths:
+        cells = ""
+        for kind in kinds:
+            rng = np.random.default_rng(SEED0 + 1400 + N)  # same starts for every convention
+            drops, worst, coll = 0, 0.0, 0
+            for sd in range(n_series):
+                ys = _simulate(true, N, seed=SEED0 + 1400 + sd)[2]
+                p = rng.uniform(0.05, 0.95, 2)
+                start = _scalar_chain(
+                    [[p[0], 1 - p[0]], [1 - p[1], p[1]]],
+                    rng.uniform(-0.9, 0.9, 2), rng.normal(0, 1, 2), rng.uniform(0.1, 1, 2),
+                )  # fmt: skip
+                lls, c = _em_loglik(kind, ys, start, n_iter)
+                inc = float(np.min(np.diff(lls), initial=0.0))
+                coll += c
+                worst = min(worst, inc)
+                drops += inc < -1e-8
+            out["drops"][N, kind] = (drops, worst)
+            cells += f"{f'{drops} ({worst:.1e}) [{coll}]':>28s}"
+        print(f"      {N:<5d}{cells}")
+
+    blocks = (  # (A, B, Sigma_U, Delta, b^X) at the two regimes
+        ((0.7, 0.4), (0.1, 0.1), (0.40, 0.35), (0.15, -0.20), (0.0, 0.0)),
+        ((-0.9, 0.95), (2.0, -1.0), (5.0, 3.00), (-0.50, 0.90), (3.0, -2.0)),
+        ((0.0, 0.0), (0.0, 0.0), (1.0, 1.0), (0.0, 0.0), (0.0, 0.0)),
+    )
+    m = lambda x: [np.array([[v]]) for v in x]  # noqa: E731
+    spread = 0.0
+    for sd in range(N_SEEDS):
+        ys = _simulate(true, 10, seed=SEED0 + sd)[2]
+        lls = []
+        for A, B, SU, Dt, bX in blocks:
+            p = _gss(
+                EM_TRUE[0], m(A), m(B), m((0.0, 0.0)), EM_TRUE[1], m(SU), m(Dt), EM_TRUE[3],
+                pi0=np.array([0.3, 0.7]),
+                b=[np.array([[bX[k]], [EM_TRUE[2][k][0, 0]]]) for k in range(2)],
+            )  # fmt: skip
+            lls.append(gpb2_filter(p, ys)[3])
+        spread = max(spread, float(np.ptp(lls)))
+    print(f"  (4) log p(y) by the GPB2 (exact here), 3 state blocks, A = 0 included: {spread:.1e}")
+    out["flat"] = spread
+    return out
+
+
+def lrt_models(c):
+    """S14b: H0 = {C==0} with A = 0 and H1 = {A==MC} with C = c at both regimes.
+    Every other block is shared: M = (.6,-.5), D = .5, B = M D + .15,
+    Sigma_U = (.25,.30), Sigma_V = (.20,.60), Delta = M Sigma_V, b = 0,
+    P = [[.98,.02],[.02,.98]]; same initial law, pi_0 = (1/2,1/2), Z_1 | r_1 ~ N(0, I)."""
+    m = lambda x: [np.array([[float(v)]]) for v in x]  # noqa: E731
+    M, SV, D = np.array([0.6, -0.5]), np.array([0.20, 0.60]), np.array([0.5, 0.5])
+    P = np.array([[0.98, 0.02], [0.02, 0.98]])
+    return tuple(
+        _gss(P, m(M * C), m(M * D + 0.15), m((C, C)), m(D), m((0.25, 0.30)), m(M * SV), m(SV),
+             pi0=np.array([0.5, 0.5]))
+        for C in (0.0, c)
+    )  # fmt: skip
+
+
+def _auc(l0, l1):
+    """AUC of the statistic (larger under H1) and its DeLong standard error."""
+    l0, l1 = np.asarray(l0), np.asarray(l1)
+    U = (l1[:, None] > l0[None, :]) + 0.5 * (l1[:, None] == l0[None, :])
+    v1, v0 = U.mean(axis=1), U.mean(axis=0)
+    return float(U.mean()), float(np.sqrt(v1.var(ddof=1) / len(l1) + v0.var(ddof=1) / len(l0)))
+
+
+def exp_family_lrt(couplings=(0.1, 0.2, 0.4), lengths=(50, 200), n_draws=300):
+    """S14b: exact Neyman-Pearson test between the two families."""
+    print(f"S14b exact LRT, H0 = {{C==0}}, A = 0 vs H1 = {{A==MC}}, C = c ({n_draws} draws each)")
+    h0, h1 = lrt_models(couplings[-1])
+    gap = 0.0
+    for sd in range(5):
+        ys = _simulate(h1, 10, seed=SEED0 + 1490 + sd)[2]
+        for p, kernel in ((h0, "c0"), (h1, "lag1")):
+            gap = max(gap, abs(chain_log_likelihood(p, ys, kernel) - gpb2_filter(p, ys)[3]))
+    print(f"  likelihoods vs GPB2, exact on both families (N=10, 5 series), max gap {gap:.1e}")
+    print("  AUC (DeLong standard error):")
+    print("      N    " + "".join(f"{f'c = {c}':>18s}" for c in couplings))
+    out = {}
+    for iN, N in enumerate(lengths):
+        cells = ""
+        for ic, c in enumerate(couplings):
+            h0, h1 = lrt_models(c)
+            base = SEED0 + 10_000 * (1 + 2 * (len(couplings) * iN + ic))
+            stat = [
+                [
+                    family_lrt(h0, h1, _simulate(h, N, seed=base + 5_000 * i + sd)[2])
+                    for sd in range(n_draws)
+                ]
+                for i, h in enumerate((h0, h1))
+            ]
+            out[c, N] = _auc(*stat)
+            cells += f"{'{:.3f} ({:.3f})'.format(*out[c, N]):>18s}"
+        print(f"      {N:<5d}{cells}")
+    return out
+
+
 def main():
     print(f"[smoothing_exactness] N={N_STEPS}, {N_SEEDS} seeds, ground truth K^N path smoother\n")
     exact_ab = exp_ab_gauge()
@@ -2365,6 +2563,10 @@ def main():
     exp_onestep_robustness()
     print()
     exp_fixed_lag_robustness()
+    print()
+    exp_em_c0()
+    print()
+    exp_family_lrt()
 
 
 if __name__ == "__main__":
