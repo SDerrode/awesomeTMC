@@ -129,7 +129,6 @@ import warnings
 
 import numpy as np
 import pandas as pd
-from scipy.special import logsumexp
 
 from awesometmc.classes.GSSParams import GSSParams
 from awesometmc.classes.GSSSimulator import GSSSimulator
@@ -445,7 +444,7 @@ class GSSFilter:
         its class: the gains then come from the blocks, not from the moments.
         """
         p = self._p
-        K, q = p.K, p.q
+        K, q, s = p.K, p.q, p.s
 
         # --- Stationary distribution, p_rev, µ(k), Σ(k) and X/Y blocks ---
         self._precompute_stationary()
@@ -510,33 +509,31 @@ class GSSFilter:
         # variance of Y_{n+1} under regime k) introduces a systematic error
         # of F_k^Y [Σ_bar(k) − Σ(j)] F_k^{Y,T} that biases one regime to
         # always win when the regime covariances differ.
-        self._mu_Y_jk: list[list[np.ndarray]] = [[None] * K for _ in range(K)]
-        self._M_t: list[list[np.ndarray]] = [[None] * K for _ in range(K)]
-        self._Gamma: list[list[np.ndarray]] = [[None] * K for _ in range(K)]
-        # Pre-factorised Γ(j,k) for the fast per-step Gaussian log-pdf.
-        # These are time-invariant under AB, so factorising them once here
-        # avoids an eigen-decomposition on every (j,k) at every step.
-        self._Gamma_prec: list[list[np.ndarray]] = [[None] * K for _ in range(K)]
-        self._Gamma_lognorm: list[list[float]] = [[0.0] * K for _ in range(K)]
-        for k in range(K):
-            F = p.f_matrix.F(k)
-            b_Y = p.b(k)[q:]
-            C_k = F[q:, :q]  # C block of F_k  (s, q)
-            D_k = F[q:, q:]  # D block of F_k  (s, s)
-            SV_k = p.noise_cov.Sigma_V(k)  # Σ_V(k)          (s, s)
-            for j in range(K):
-                # = [C_k, D_k] mu(j) + b_Y(k) - M_t mu_Y(j), written with the offset c_j
-                mu_Y_jk = C_k @ self._c[j] + b_Y
-                # M̃_{j,k} = D_k + C_k M_j : convolution of the read-out law
-                # (reuses the stored read-out gain M_j = _K_gain[j]).
-                M_t = D_k + C_k @ self._K_gain[j]  # (s, s)
-                Gamma = _psd_floor(_sym(C_k @ self._P_post[j] @ C_k.T + SV_k))  # (s, s)
-                self._mu_Y_jk[j][k] = mu_Y_jk
-                self._M_t[j][k] = M_t
-                self._Gamma[j][k] = Gamma
-                prec, log_norm = _precompute_gaussian_logpdf(Gamma)
-                self._Gamma_prec[j][k] = prec
-                self._Gamma_lognorm[j][k] = log_norm
+        # All of them are stacked over the pairs, [j, k] = (departure, arrival), and
+        # Γ(j,k) is factorised here once: a step is a few array products.
+        rng = range(K)
+        Kg, P_post, c = np.array(self._K_gain), np.array(self._P_post), np.array(self._c)
+        self._K_gain, self._P_post, self._c = Kg, P_post, c  # (K, q, s), (K, q, q), (K, q, 1)
+        C = np.array([p.f_matrix.C(k) for k in rng])  # (K, s, q)
+        D = np.array([p.f_matrix.D(k) for k in rng])  # (K, s, s)
+        b_Y = np.array([p.b(k)[q:] for k in rng])  # (K, s, 1)
+        # = [C_k, D_k] mu(j) + b_Y(k) - M_t mu_Y(j), written with the offset c_j
+        self._mu_Y_jk = C @ c[:, None] + b_Y  # (K, K, s, 1)
+        # M̃_{j,k} = D_k + C_k M_j : convolution of the read-out law
+        self._M_t = D + C @ Kg[:, None]  # (K, K, s, s)
+        self._Gamma = np.empty((K, K, s, s))
+        self._Gamma_prec = np.zeros((K, K, s, s))
+        self._Gamma_lognorm = np.empty((K, K))
+        for j in rng:
+            for k in rng:
+                Gamma = _psd_floor(_sym(C[k] @ P_post[j] @ C[k].T + p.noise_cov.Sigma_V(k)))
+                prec, self._Gamma_lognorm[j, k] = _precompute_gaussian_logpdf(Gamma)
+                self._Gamma[j, k] = Gamma
+                self._Gamma_prec[j, k, : len(prec)] = prec  # fewer rows only for a singular Γ
+        if p.p > 0:  # gains of the input, see _update_step_ngh_kf
+            self._N = np.array([p.N(k) for k in rng])  # (K, q, p)
+            self._G_Y = np.array([p.G(k)[q:] for k in rng])  # (K, s, p)
+            self._CN = C @ self._N[:, None]  # C_k N_j, (K, K, s, p)
 
     # ------------------------------------------------------------------
     # State management
@@ -573,7 +570,7 @@ class GSSFilter:
 
     def _set_pi(self, log_w: np.ndarray) -> float:
         """Store the regime posterior exp(log_w) normalised; return log Σ exp(log_w)."""
-        lse = float(logsumexp(log_w))
+        lse = float(np.logaddexp.reduce(log_w))
         self._log_pi = log_w - lse
         pi = np.exp(self._log_pi)
         self._pi: np.ndarray = pi / pi.sum()
@@ -675,8 +672,7 @@ class GSSFilter:
         K, q = p.K, p.q
 
         log_w: np.ndarray = np.empty(K)
-        E_x_r: list[np.ndarray] = []
-        Var_x_r: list[np.ndarray] = []
+        E_x_r: np.ndarray = np.empty((K, q))
 
         for r in range(K):
             # All moments are pre-computed at stationarity
@@ -687,12 +683,8 @@ class GSSFilter:
                 (y1 - mu_Y_r).ravel(), *_precompute_gaussian_logpdf(self._S_YY[r])
             )
 
-            # Kalman update using pre-computed gain and posterior covariance
-            e_x = self._mu_X[r] + self._K_gain[r] @ (y1 - mu_Y_r)  # (q, 1)
-            var_x = self._P_post[r]  # constant
-
-            E_x_r.append(e_x)
-            Var_x_r.append(var_x)
+            # Kalman update using the pre-computed gain
+            E_x_r[r] = (self._mu_X[r] + self._K_gain[r] @ (y1 - mu_Y_r)).ravel()
 
         # Incremental log-likelihood and posterior weights π_1
         if np.isfinite(log_w.max()):
@@ -704,7 +696,7 @@ class GSSFilter:
         pi1 = self._pi
 
         # Marginal filtered estimates
-        E_x, E_xx, V = _mix(pi1, E_x_r, Var_x_r, K)
+        E_x, E_xx, V = _mix(pi1, E_x_r, self._P_post)
 
         # Innovation: ν_1 = y_1 − Σ_r π_∞(r) µ_Y(r)
         y_pred = sum(self._pi_inf[r] * self._mu_Y[r] for r in range(K))
@@ -719,90 +711,43 @@ class GSSFilter:
     # ------------------------------------------------------------------
 
     def _update_step_ngh_kf(self, y_new: np.ndarray) -> FilterResult:
-        p = self._p
-        K, q = p.K, p.q
-        y_prev = self._y_prev  # (s, 1) — previous observation
-        # Exogenous input shifts (covariances Γ(j,k), P_post(k) are unchanged —
-        # u is deterministic).  The predictive mean of Y_n gains
-        #   G^Y_k u_{n-1}            (input driving the transition n-1 → n)
-        #   C_k N_j u_{n-2}          (input slaving the state X_{n-1}, via N_j)
-        # and the read-out X_n gains N_k u_{n-1}.
-        u_prev = self._u_prev  # u_{n-1}
-        u_prev2 = self._u_prev2  # u_{n-2}
-        has_u = p.p > 0 and u_prev is not None
-        has_u2 = p.p > 0 and u_prev2 is not None
-        Nu2 = [p.N(j) @ u_prev2 for j in range(K)] if has_u2 else None
-
         # ---- Step (II): mode-probability update ---------------------------
-        # Joint p(r_n=j, r_{n+1}=k | y_{1:n}) = π_n(j) · P(j, k)
-        joint = self._pi[:, None] * p.P  # (K, K)
+        # Pair-conditional predictive means of Y_n, and read-out offsets of X_n.
+        mean = self._mu_Y_jk + self._M_t @ self._y_prev  # (K, K, s, 1)
+        m = self._c + self._K_gain @ y_new  # (K, q, 1)
+        # Exogenous input (the covariances are unchanged: u is deterministic).
+        if self._p.p > 0 and self._u_prev is not None:  # u_{n-1}
+            mean = mean + self._G_Y @ self._u_prev  # drives the transition n-1 → n
+            m = m + self._N @ self._u_prev  # slaves the state X_n
+        if self._p.p > 0 and self._u_prev2 is not None:  # u_{n-2}
+            mean = mean + self._CN @ self._u_prev2  # slaves the state X_{n-1}
+
+        # Joint p(r_{n-1}=j, r_n=k | y_{1:n-1}) = π(j) P(j, k), and the likelihood of each
+        # pair, log N(y_n; mean_jk, Γ(j,k)), from the pre-factorised Γ(j,k).
+        joint = self._pi[:, None] * self._p.P
         log_joint = self._log_pi[:, None] + self._log_P
+        z = self._Gamma_prec @ (y_new - mean)
+        log_lik_jk = self._Gamma_lognorm - 0.5 * np.einsum("jkab,jkab->jk", z, z)
+        log_alpha = np.logaddexp.reduce(log_joint + log_lik_jk, axis=0)
 
-        # Pair-conditional likelihoods Λ(j, k) using *constant* moments
-        log_alpha = np.full(K, -np.inf)
-        y_pred_acc = np.zeros_like(y_new)  # for marginal innovation
-
-        for k in range(K):
-            # Deterministic input shift G^Y_k u_{n-1} (target regime k only).
-            dY_k = p.G(k)[q:] @ u_prev if has_u else None
-            C_k = p.f_matrix.C(k) if has_u2 else None  # (s, q)
-            log_terms: list[float] = []
-            for j in range(K):
-                if log_joint[j, k] == -np.inf:
-                    continue
-                # Pair-conditional predictive mean (eq. y_pred_jk)
-                mean_jk = self._mu_Y_jk[j][k] + self._M_t[j][k] @ y_prev
-                if has_u:
-                    mean_jk = mean_jk + dY_k  # G^Y_k u_{n-1}
-                if has_u2:
-                    mean_jk = mean_jk + C_k @ Nu2[j]  # C_k N_j u_{n-2}
-
-                # Accumulate marginal predicted observation
-                y_pred_acc += joint[j, k] * mean_jk
-
-                # Fast log N(y_new; mean_jk, Γ(j,k)) using the pre-factorised
-                # Γ(j,k) (identical to multivariate_normal.logpdf, no per-step
-                # factorisation).
-                log_lik_c = _fast_logpdf(
-                    (y_new - mean_jk).ravel(),
-                    self._Gamma_prec[j][k],
-                    self._Gamma_lognorm[j][k],
-                )
-                log_terms.append(log_joint[j, k] + log_lik_c)
-
-            if log_terms:
-                log_alpha[k] = float(logsumexp(log_terms))
-
-        # Incremental log-likelihood log p(y_{n+1} | y_{1:n}), and π_{n+1}
+        # Incremental log-likelihood log p(y_n | y_{1:n-1}), and π_n
         if np.isfinite(log_alpha.max()):
             log_lik = self._set_pi(log_alpha)
         else:
             log_lik = -np.inf
-            self._set_pi(logsumexp(log_joint, axis=0))
+            self._set_pi(np.logaddexp.reduce(log_joint, axis=0))
             logger.warning(
                 "Filter step %d: log_alpha all -inf; falling back to marginal p(r_{n+1}|y_{1:n}).",
                 self._n,
             )
-        pi_np1 = self._pi
 
-        # ---- Step (III): mode-conditional Kalman update --------------------
-        # Uses ONLY single-regime stationary moments. Per-regime posterior
-        # covariance is constant (pre-computed in self._P_post).
-        E_x_r: list[np.ndarray] = []
-        Var_x_r: list[np.ndarray] = []
-        for k in range(K):
-            e_x = self._c[k] + self._K_gain[k] @ y_new  # (q, 1)
-            if has_u:
-                e_x = e_x + p.N(k) @ u_prev  # slaving input read-out N_k u_{n-1}
-            E_x_r.append(e_x)
-            Var_x_r.append(self._P_post[k])  # constant!
-
-        # ---- Step (IV): combination ---------------------------------------
-        E_x, E_xx, V = _mix(pi_np1, E_x_r, Var_x_r, K)
-        innov = y_new - y_pred_acc
+        # ---- Steps (III) and (IV): mode-conditional means, combination -----
+        # The per-regime posterior covariances are constant (self._P_post).
+        E_x, E_xx, V = _mix(self._pi, m[..., 0], self._P_post)
+        innov = y_new - np.einsum("jk,jkab->ab", joint, mean)
 
         return FilterResult(
-            n=self._n, E_x=E_x, E_xx=E_xx, pi=pi_np1, innovation=innov, log_lik=log_lik, var_x=V
+            n=self._n, E_x=E_x, E_xx=E_xx, pi=self._pi, innovation=innov, log_lik=log_lik, var_x=V
         )
 
     # ==================================================================
@@ -875,10 +820,9 @@ class GSSFilter:
 
     def _gpb2_result(self, log_lik: float, innov: np.ndarray) -> FilterResult:
         """Marginal X moments from the per-regime couple summaries."""
-        q, K = self._p.q, self._p.K
-        E_x_r = [self._z[k][:q] for k in range(K)]
-        Var_x_r = [self._Pc[k][:q, :q] for k in range(K)]
-        E_x, E_xx, V = _mix(self._pi, E_x_r, Var_x_r, K)
+        q = self._p.q
+        m, P = np.asarray(self._z)[:, :q, 0], np.asarray(self._Pc)[:, :q, :q]
+        E_x, E_xx, V = _mix(self._pi, m, P)
         return FilterResult(
             n=self._n, E_x=E_x, E_xx=E_xx, pi=self._pi, innovation=innov, log_lik=log_lik, var_x=V
         )
@@ -1026,19 +970,9 @@ class GSSFilter:
 
     def _cgo_result(self, log_lik: float, innov: np.ndarray) -> FilterResult:
         """Marginal X moments from the per-regime means and covariances."""
-        m, V, pi = self._m_x, self._V_x, self._pi
-        E_x = (pi @ m).reshape(-1, 1)
-        E_xx = np.einsum("k,kab->ab", pi, V + m[:, :, None] * m[:, None, :])
-        d = m - E_x.T
-        var_x = _sym(np.einsum("k,kab->ab", pi, V + d[:, :, None] * d[:, None, :]))
+        E_x, E_xx, V = _mix(self._pi, self._m_x, self._V_x)
         return FilterResult(
-            n=self._n,
-            E_x=E_x,
-            E_xx=_sym(E_xx),
-            pi=pi,
-            innovation=innov,
-            log_lik=log_lik,
-            var_x=var_x,
+            n=self._n, E_x=E_x, E_xx=E_xx, pi=self._pi, innovation=innov, log_lik=log_lik, var_x=V
         )
 
     def regime_summaries(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -1108,7 +1042,7 @@ class GSSFilter:
             + x_drift
             + np.einsum("jkab,jkb->jka", self._cM, nu)
         )
-        V_pair = np.einsum("jkab,jbc,jkdc->jkad", self._cA, self._V_x, self._cA) + Qx
+        V_pair = self._cA @ self._V_x[:, None] @ self._cA.swapaxes(-1, -2) + Qx
 
         # merge over the departure regime
         log_col, cond = _collapse_log(log_w)
@@ -1357,6 +1291,9 @@ def _stationary_moments(p_rev, F, b, SW):
     Σ(k) = F_k (Σ_j p_rev[j,k] [Σ(j) + (µ(j) − µ̄_k)(µ(j) − µ̄_k)^T]) F_k^T + Σ_W(k).
     Centred: with a large level, E[Z Z^T] − µ µ^T would lose all its digits.
 
+    With F_k = L_k R_k of rank r, only W(k) = R_k (…) R_k^T, of size r, is unknown: the
+    linear system has K r² unknowns instead of K d² (r = s under AB, whatever the state).
+
     Returns ``(radius, mu (K, d), Sigma (K, d, d))``, where ``radius`` is the spectral
     radius of the second-moment recursion; ``mu`` and ``Sigma`` are None when it is not
     below 1 (no stationary law).
@@ -1365,8 +1302,12 @@ def _stationary_moments(p_rev, F, b, SW):
     # Each component in units of its noise: no effect of the units of Z.
     sd = np.sqrt(np.diagonal(SW, axis1=1, axis2=2).mean(axis=0))  # (d,)
     SW, F, b = SW / np.outer(sd, sd), F * sd / sd[:, None], b / sd
-    FF = np.einsum("kab,kcd->kacbd", F, F).reshape(K, d**2, d**2)  # F_k ⊗ F_k
-    T2 = np.einsum("jk,kab->kajb", p_rev, FF).reshape(K * d**2, K * d**2)
+    U, sv, R = np.linalg.svd(F)
+    r = max(1, int((sv > 1e-14 * sv.max()).sum(axis=1).max()))
+    L, R = U[:, :, :r] * sv[:, None, :r], R[:, :r]  # (K, d, r), (K, r, d)
+    H = R[:, None] @ L  # (k, j): R_k L_j
+    T2 = np.einsum("jk,kjac,kjbd->kabjcd", p_rev, H, H, optimize=True)
+    T2 = T2.reshape(K * r**2, K * r**2)
     radius = float(np.abs(np.linalg.eigvals(T2)).max())
     # Margin: the eigenvalue 1 of an integrated model is computed up to ~1e-5.
     if radius >= 1.0 - 1e-4:
@@ -1374,8 +1315,10 @@ def _stationary_moments(p_rev, F, b, SW):
     T1 = np.einsum("jk,kab->kajb", p_rev, F).reshape(K * d, K * d)
     mu = np.linalg.solve(np.eye(K * d) - T1, b.ravel()).reshape(K, d)
     dev = mu[:, None] - np.einsum("jk,ja->ka", p_rev, mu)  # (j, k): µ(j) − µ̄_k
-    Q = F @ np.einsum("jk,jka,jkb->kab", p_rev, dev, dev) @ F.swapaxes(-1, -2) + SW
-    Sig = np.linalg.solve(np.eye(K * d**2) - T2, Q.ravel()).reshape(K, d, d)
+    Q = np.einsum("jk,jab->kab", p_rev, SW) + np.einsum("jk,jka,jkb->kab", p_rev, dev, dev)
+    Q = R @ Q @ R.swapaxes(-1, -2)
+    W = np.linalg.solve(np.eye(K * r**2) - T2, Q.ravel()).reshape(K, r, r)
+    Sig = L @ W @ L.swapaxes(-1, -2) + SW
     return radius, mu * sd, _sym_stack(Sig) * np.outer(sd, sd)
 
 
@@ -1458,19 +1401,17 @@ def _psd_floor(M: np.ndarray) -> np.ndarray:
     return vecs @ np.diag(np.maximum(vals, 0.0)) @ vecs.T
 
 
-def _mix(
-    pi: np.ndarray,
-    E_x_r: list[np.ndarray],
-    Var_x_r: list[np.ndarray],
-    K: int,
-) -> tuple[np.ndarray, np.ndarray]:
+def _mix(pi: np.ndarray, m: np.ndarray, V: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
-    Marginalise over regimes.
+    Marginalise over the regimes the means m (K, q) and covariances V (K, q, q) of X | r, y.
 
-    E[X|y]     = Σ_r π(r) E[X|r,y]
-    E[XX^T|y]  = Σ_r π(r) (Var[X|r,y] + E[X|r,y] E[X|r,y]^T)
+    E[X|y]     = Σ_r π(r) m(r)                       (q, 1)
+    E[XX^T|y]  = Σ_r π(r) (V(r) + m(r) m(r)^T)
+    Var[X|y]   = Σ_r π(r) (V(r) + d(r) d(r)^T),  d(r) = m(r) − E[X|y]
     """
-    E_x = sum(pi[r] * E_x_r[r] for r in range(K))
-    E_xx = sum(pi[r] * (Var_x_r[r] + E_x_r[r] @ E_x_r[r].T) for r in range(K))
-    V = sum(pi[r] * (Var_x_r[r] + (E_x_r[r] - E_x) @ (E_x_r[r] - E_x).T) for r in range(K))
-    return E_x, _sym(E_xx), _sym(V)
+    E_x = pi @ m
+    d = m - E_x
+    V_mean = np.einsum("k,kab->ab", pi, V)
+    E_xx = V_mean + (pi * m.T) @ m
+    Var = V_mean + (pi * d.T) @ d
+    return E_x[:, None], _sym(E_xx), _sym(Var)

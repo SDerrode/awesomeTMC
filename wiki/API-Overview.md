@@ -100,9 +100,8 @@ unconstrained models.
 `cgo` is the exact filter of the models whose observation does not read the
 state (C = 0, for arrival-indexed or pair-indexed parameters). On these models
 it returns the same estimates as `gpb2` — which is exact there too — 1.5 to 3
-times faster for K = 2 to 12 and a state of dimension 1 or 2, because every gain
-is computed once at construction. With a large state (q = 20) it is slower than
-`gpb2`. It is the default mode of a `PairGSSParams` with `is_cgo()`, and
+times faster for K = 2 to 12 and a state of dimension 1 to 32, because every gain
+is computed once at construction. It is the default mode of a `PairGSSParams` with `is_cgo()`, and
 warns when C is not zero.
 
 Note that `ngh_kf` issues a `RuntimeWarning` if the params do not

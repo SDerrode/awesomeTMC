@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **`mode="ngh_kf"`** is 6 to 25 times faster per step (about 20 to 30 µs for K = 2 to 10, against 140 to 800 µs): the
+  K² regime pairs are handled by array products instead of Python loops. It was slower than `gpb2`; it is now 3 to
+  6 times faster. `gpb2` gains about a third. The results are the same up to rounding (1e-13).
+- **`mode="cgo"`** is about 20 times faster per step for a large state (80 µs against 1.7 ms for q = 20), and 1.5 to 2
+  times faster for a small one.
+- **Building a filter in `mode="ngh_kf"`** no longer depends on the state dimension for an AB-constrained model. Since
+  4.3.0 it took more than one second from q = 20; it takes about 2 ms.
+
 ### Added
 - **`awesometmc-filter`** also reports `regime_error_relabelled`, the regime error rate after the best renumbering of
   the regimes: a model learned without the regimes numbers them in an arbitrary order.
@@ -17,7 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   twice); lines without any value are skipped, and a column such as `x_pos` is ignored.
 - **`awesometmc-filter`**: a clear message for a file without data or not separated by commas; a warning when the file
   has more `y_*` columns than the model, or regimes that the model does not have (no regime error is then reported).
-- **Wiki**: the `cgo` filter is 1.5 to 3 times faster than `gpb2` for a small state, not 4 to 100 times.
+- **Wiki**: the `cgo` filter is 1.5 to 3 times faster than `gpb2`, not 4 to 100 times.
 
 ## [4.5.0] — 2027-01-02
 
