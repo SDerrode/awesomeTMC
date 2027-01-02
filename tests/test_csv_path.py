@@ -9,7 +9,13 @@ import numpy as np
 import pytest
 
 from awesometmc.classes.GSSParams import GSSParams
-from awesometmc.cli import load_params, main_filter, run_filter, simulate_frame
+from awesometmc.cli import (
+    _relabelled_error_rate,
+    load_params,
+    main_filter,
+    run_filter,
+    simulate_frame,
+)
 from awesometmc.filter import GSSFilter
 from awesometmc.learning import semi_supervised, supervised
 from awesometmc.learning.semi_supervised import _initialize_blocks, fit_semi_supervised
@@ -132,6 +138,57 @@ def test_missing_value_names_the_row(m1, tmp_path, bad):
         supervised._read_csv(f)
     with pytest.raises(ValueError, match="data row 10"):
         GSSFilter(params, mode="ngh_kf").run_csv(f)
+
+
+@pytest.mark.parametrize(
+    "text, message",
+    [
+        ("", "empty"),
+        ("n,r,x_0,y_0\n,,,\n", "empty"),
+        ("n;r;x_0;y_0\n0;0;0,1;0,2\n", "separated by commas"),
+        ("n,r,x_0,y_0\n0,1,0.1,0.2\n1,2,0.1,0.2\n", "numbered from 0"),
+        ("n,r,x_0,y_0,y_0\n0,0,0.1,0.2,0.3\n", "each one once"),
+        ("n,r,x_0,y_1\n0,0,0.1,0.2\n", "must be y_0"),
+    ],
+)
+def test_reader_says_what_is_wrong(tmp_path, text, message):
+    f = tmp_path / "f.csv"
+    f.write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError, match=message):
+        supervised._read_csv(f)
+
+
+def test_reader_skips_blank_lines_and_other_columns(tmp_path):
+    f = tmp_path / "f.csv"
+    f.write_text("n,r,x_0,y_0,x_pos\n0,0,1,2,9\n1,1,3,4,9\n\n,,,,\n", encoding="utf-8")
+    rs, xs, ys, K, q, s = supervised._read_csv(f)
+    assert (K, q, s) == (2, 1, 1)
+    np.testing.assert_array_equal(np.column_stack([rs, xs, ys]), [[0, 1, 2], [1, 3, 4]])
+
+
+def test_filter_command_says_what_is_wrong(m1, tmp_path, capsys):
+    f = tmp_path / "f.csv"
+    args = ["-m", "M1", str(f), "-f", "exact", "-o", str(tmp_path / "o.csv")]
+    for text, message in (("n,y_0\n", "no data row"), ("n;y_0\n0;1\n", "separated by commas")):
+        f.write_text(text, encoding="utf-8")
+        assert main_filter(args) == 2
+        assert message in capsys.readouterr().err
+    d = m1[1]
+    d.assign(r=d.r + 1, y_1=0.0).to_csv(f, index=False)
+    assert main_filter(args) == 0
+    out = capsys.readouterr()
+    assert "only y_0 is used" in out.err and "from 1 to 2" in out.err
+    assert "regime_error" not in out.out
+    d.to_csv(f, index=False)
+    assert main_filter(args) == 0
+    out = capsys.readouterr()
+    assert out.err == "" and "regime_error_relabelled" in out.out
+
+
+def test_relabelled_error_rate():
+    R = np.array([0, 0, 1, 1, 2, 2])
+    assert _relabelled_error_rate(np.array([2, 2, 0, 0, 1, 1]), R, 3) == 0
+    assert _relabelled_error_rate(np.array([2, 2, 0, 0, 1, 0]), R, 3) == pytest.approx(1 / 6)
 
 
 # --- model file --------------------------------------------------------------

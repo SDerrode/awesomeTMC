@@ -126,7 +126,9 @@ and, for a model with an exogenous input, the input from `u_0 … u_{p-1}`
 (`--u-columns`). The observations must be complete (no missing value). When the file also
 holds the true state `x_0 …` and regimes `r` — a file written by `awesometmc-simulate` —
 the command reports the mean squared error of \(X\) and the error rate of the most probable
-regime; it always reports the largest deviation from the exact filter (when `exact` is run)
+regime, as `regime_error_rate` and, after the best renumbering of the regimes, as
+`regime_error_relabelled`: read the second one for a model learned without the regimes, whose
+numbering is arbitrary. It always reports the largest deviation from the exact filter (when `exact` is run)
 and the running time.
 
 The output CSV (`--output`, by default `<data>_filtered.csv` next to the data) has the

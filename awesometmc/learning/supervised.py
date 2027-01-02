@@ -113,12 +113,17 @@ def _read_csv(
     """
     with path.open(newline="", encoding="utf-8-sig") as fh:  # Excel writes a BOM
         reader = _csv_mod.reader(fh)
-        header = next(reader)
-        header = [h.strip() for h in header]
-        rows = list(reader)
+        header = [h.strip() for h in next(reader, [])]
+        # (line of the file, cells); a line with no value (often the last ones) is skipped
+        rows = [(i, row) for i, row in enumerate(reader, 2) if any(c.strip() for c in row)]
 
     if not rows:
         raise ValueError(f"CSV is empty: {path}")
+    if len(header) == 1 and (";" in header[0] or "\t" in header[0]):
+        raise ValueError(
+            "the columns must be separated by commas (and numbers written with a decimal "
+            f"point); the first line is {header[0]!r}"
+        )
 
     # Mandatory columns
     if "n" not in header:
@@ -129,17 +134,11 @@ def _read_csv(
     idx_n = header.index("n")
     idx_r = header.index("r") if need_r else None
 
-    # Detect x_* and y_* columns (ordered by numeric suffix)
-    x_cols = sorted(
-        [h for h in header if h.startswith("x_")],
-        key=lambda h: int(h[2:]),
+    # x_0, x_1, … and y_0, y_1, … in this order; any other column is ignored
+    x_cols, y_cols, u_cols = (
+        sorted((h for h in header if re.fullmatch(f"{v}_[0-9]+", h)), key=lambda h: int(h[2:]))
+        for v in "xyu"
     )
-    y_cols = sorted(
-        [h for h in header if h.startswith("y_")],
-        key=lambda h: int(h[2:]),
-    )
-
-    u_cols = [h for h in header if h.startswith("u_")]
     if u_cols:
         # shortcut: the fits have no input term (G); an input would be absorbed
         # into the noise covariances, so refuse rather than estimate it wrongly.
@@ -151,6 +150,9 @@ def _read_csv(
         raise ValueError("No 'x_*' columns found in CSV header.")
     if not y_cols:
         raise ValueError("No 'y_*' columns found in CSV header.")
+    for v, cols in (("x", x_cols), ("y", y_cols)):
+        if cols != [f"{v}_{i}" for i in range(len(cols))]:
+            raise ValueError(f"the columns {cols} must be {v}_0, {v}_1, …, each one once")
 
     q = len(x_cols)
     s = len(y_cols)
@@ -163,7 +165,7 @@ def _read_csv(
     xs = np.empty((N, q), dtype=float)
     ys = np.empty((N, s), dtype=float)
 
-    for i, row in enumerate(rows):
+    for i, (line, row) in enumerate(rows):
         try:
             ns[i] = float(row[idx_n])
             if need_r:
@@ -178,13 +180,17 @@ def _read_csv(
             if not (np.isfinite(xs[i]).all() and np.isfinite(ys[i]).all()):
                 raise ValueError("missing or infinite value in the columns x_* or y_*")
         except (ValueError, IndexError) as exc:
-            raise ValueError(f"Error parsing CSV row {i + 2}: {exc}") from exc
+            raise ValueError(f"Error parsing CSV row {line}: {exc}") from exc
 
     problem = step_problem(ns)
     if problem:
         raise ValueError(problem)
     if not need_r:
         return None, xs, ys, 0, q, s
+    if rs.min() > 0:
+        raise ValueError(
+            f"the regimes r must be numbered from 0, but the smallest one is {rs.min()}"
+        )
     K = int(rs.max()) + 1
     return rs, xs, ys, K, q, s
 
