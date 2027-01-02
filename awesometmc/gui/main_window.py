@@ -291,7 +291,8 @@ class GSSMainWindow(QMainWindow):
         joseph_row = QHBoxLayout()
         self._joseph_check = QCheckBox("Joseph form (covariance update)")
         self._joseph_check.setToolTip(
-            "Only used in CGOMSM2-KF mode. When checked, the\n"
+            "Only used in CGOMSM2-KF mode, on a model that violates AB\n"
+            "(under AB the covariance has a closed form). When checked, the\n"
             "mode-conditional posterior covariance is computed via the Joseph\n"
             "form (numerically stable, symmetric and PSD by construction).\n"
             "Mathematically equivalent to the short form under stationarity.\n"

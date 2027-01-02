@@ -186,8 +186,8 @@ Section VI are in `awesometmc/experiments/fuzzy_cgofmsm.py` and
 
 ### `fit_supervised(rs, xs, ys, K, q, s, constraint=None, …)`
 
-Per-regime weighted OLS in closed form. `constraint='ab'` applies a
-post-hoc AB projection. Returns a parameter dict
+Per-regime OLS in closed form. `constraint='ab'` gives the maximum of the
+likelihood under the AB constraint, also in closed form. Returns a parameter dict
 ready for `GSSParams`.
 
 ### `fit_semi_supervised(xs, ys, K, n_inits=10, max_iter=100, constraint=None, constraint_each_iter=False, …)`
@@ -197,9 +197,10 @@ Baum-Welch EM with k-means initialisation and multi-start. Returns
 `best_log_lik`, `all_log_liks`, `log_lik_history`, `best_n_iter`,
 `best_converged`.
 
-Set `constraint_each_iter=True` to obtain the **GEM** variant of
-the paper (projection at every M-step, log-lik no longer monotone but
-constraint holds throughout).
+With `constraint='ab'`, each regime is refitted under the constraint at the end
+of an unconstrained EM; set `constraint_each_iter=True` to apply it at every
+M-step instead (the constraint then holds throughout, and the log-likelihood
+stays non-decreasing).
 
 ## Utilities
 
@@ -213,14 +214,16 @@ Recompute \(A(k)\) and \(B(k)\) for every regime from
 
 Same, for a single regime. Returns the tuple `(A, B)`.
 
-### `compute_ab_block_residuals(A, B, C, D, Delta, Sv, *, relative=False)`
+### `compute_ab_block_residuals(A, B, C, D, Delta, Sv, *, relative=False, SU=None)`
 
 Block residuals of the AB constraint for one regime,
 \(R_A = A - M C\) and \(R_B = B - M D\) with \(M = \Delta \Sigma_V^{-1}\)
 (shapes `(q, q)` and `(q, s)`). Both vanish \(\iff\) the regime satisfies
 AB. With `relative=True` each is divided by the scale of the two terms of
 its difference, \(\max(\|A\|_F, \|M C\|_F)\), resp.
-\(\max(\|B\|_F, \|M D\|_F)\).
+\(\max(\|B\|_F, \|M D\|_F)\). These scales are floored at \(10^{-4}\) (times
+\(\sqrt{\mathrm{tr}\,\Sigma_U / \mathrm{tr}\,\Sigma_V}\) for \(B\), when `SU` is
+given), so that a block equal to 0 up to round-off is accepted.
 
 ### `ab_residual_max(params, *, relative=True)`
 

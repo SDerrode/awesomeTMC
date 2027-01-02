@@ -543,6 +543,7 @@ class _StateTab(QWidget):
                 Dt=Sw[:q, q:],
                 SV=Sw[q:, q:],
                 relative=True,
+                SU=Sw[:q, :q],
             )
             res_norm = max(float(np.linalg.norm(R_A, "fro")), float(np.linalg.norm(R_B, "fro")))
         except (np.linalg.LinAlgError, ValueError):
