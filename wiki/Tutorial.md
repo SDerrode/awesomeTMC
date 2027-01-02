@@ -38,7 +38,11 @@ python -m awesometmc.learning.semi_supervised \
 ```
 
 Both write a Python file containing a `BaseGSSModel` subclass with
-the estimated parameters.
+the estimated parameters. Without `--output` it goes to the current directory, and an
+existing file is not overwritten.
+
+The CSV has one row per time step: a column `n` that goes up by 1, the regimes `r` from 0
+(supervised only), `x_0 …` and `y_0 …`, with no missing value.
 
 ## 4. Refilter with the learned model
 

@@ -134,6 +134,7 @@ from scipy.special import logsumexp
 from awesometmc.classes.GSSParams import GSSParams
 from awesometmc.classes.GSSSimulator import GSSSimulator
 from awesometmc.classes.PairGSSParams import PairGSSParams
+from awesometmc.utils.csv_checks import step_problem
 from awesometmc.utils.input_signal import make_input
 
 __all__ = ["GSSFilter", "FilterResult"]
@@ -1126,7 +1127,9 @@ class GSSFilter:
         Run the filter on observations stored in a CSV file.
 
         The file must have columns ``y_0, …, y_{s-1}`` (and optionally
-        ``x_0, …, x_{q-1}`` to compute per-step squared error).
+        ``x_0, …, x_{q-1}`` to compute per-step squared error).  A missing or
+        infinite observation or input is refused.  If there is a column ``n`` that
+        does not go up by 1 at each row, a warning is logged.
 
         Returns
         -------
@@ -1234,6 +1237,14 @@ class GSSFilter:
                 f"the model has an input (p = {p.p}) but the data lack the columns {missing_u}"
             )
         has_u = p.p > 0
+        finite = np.isfinite(df_in[y_cols + u_cols].to_numpy(dtype=float)).all(axis=1)
+        if not finite.all():
+            raise ValueError(
+                "missing or infinite value in the observations or the input, "
+                f"data row {int(np.argmin(finite)) + 1}"
+            )
+        if "n" in df_in.columns and (problem := step_problem(df_in["n"])):
+            logger.warning("%s: the filter takes the rows as consecutive steps.", problem)
 
         rows: list[dict] = []
         for _, row_in in df_in.iterrows():

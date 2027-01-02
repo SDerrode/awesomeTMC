@@ -192,7 +192,9 @@ ready for `GSSParams`.
 
 ### `fit_semi_supervised(xs, ys, K, n_inits=10, max_iter=100, constraint=None, constraint_each_iter=False, …)`
 
-Baum-Welch EM with k-means initialisation and multi-start. Returns
+Baum-Welch EM with multi-start: the runs start in turn from random blocks of steps
+(regimes that last) and from k-means (regimes that alternate quickly), so use at
+least 2. A warning says when the best run had not converged. Returns
 `(params_dict, info_dict)` where `info_dict` contains
 `best_log_lik`, `all_log_liks`, `log_lik_history`, `best_n_iter`,
 `best_converged`. The likelihoods are those of the models returned;

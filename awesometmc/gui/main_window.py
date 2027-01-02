@@ -112,6 +112,7 @@ from awesometmc.gui.plot_panel import PlotPanel, PredYPanel
 from awesometmc.gui.session_state import _SessionState
 from awesometmc.gui.workers import _FilterWorker, _SimWorker
 from awesometmc.models.presets import PRESETS
+from awesometmc.utils.csv_checks import step_problem
 from awesometmc.utils.input_signal import INPUT_GENERATORS, make_input
 
 # ---------------------------------------------------------------------------
@@ -1766,7 +1767,7 @@ class GSSMainWindow(QMainWindow):
         """Load a CSV file and display it without running a simulation
         (Load button, File menu and Recent CSV menu)."""
         try:
-            with open(path, newline="", encoding="utf-8") as fh:
+            with open(path, newline="", encoding="utf-8-sig") as fh:
                 reader = csv.DictReader(fh)
                 rows = list(reader)
         except Exception as exc:  # noqa: BLE001
@@ -1802,6 +1803,8 @@ class GSSMainWindow(QMainWindow):
                 else None
             )
             us = self._csv_input(rows, headers)
+            if not all(np.isfinite(a).all() for a in (xs, ys, us) if a is not None):
+                raise ValueError("missing or infinite value in the columns x_*, y_* or u_*")
         except Exception as exc:  # noqa: BLE001
             QMessageBox.critical(self, "Load error", str(exc))
             return
@@ -1825,6 +1828,9 @@ class GSSMainWindow(QMainWindow):
         info = f"Loaded {len(ns)} steps from '{pathlib.Path(path).name}'"
         if not has_x:
             info += "  (no ground-truth X)"
+        problem = step_problem(ns)
+        if problem:
+            QMessageBox.warning(self, "Time steps", problem[0].upper() + problem[1:] + ".")
         self._set_status(info)
         self.statusBar().showMessage(info, 6000)
         self._push_recent_csv(path)  # refresh menu with this path on top

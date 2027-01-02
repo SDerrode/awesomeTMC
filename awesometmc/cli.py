@@ -650,6 +650,16 @@ def main_filter(argv: Sequence[str] | None = None) -> int:
                 raise CLIError("the regime column r must hold integers, with no missing value")
             R = r.astype(int)
 
+        if "n" in df.columns and pd.api.types.is_numeric_dtype(df["n"]):
+            from awesometmc.utils.csv_checks import step_problem
+
+            problem = step_problem(df["n"])
+            if problem:
+                print(
+                    f"warning: {problem}: the filters take the rows as consecutive steps",
+                    file=sys.stderr,
+                )
+
         names = _parse_filters(args.filters, params)
         from awesometmc.experiments.reference_filters import with_stationary_init
 

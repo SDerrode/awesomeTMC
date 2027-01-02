@@ -8,7 +8,7 @@ Given a CSV produced by ``awesometmc-simulate`` (columns: n, r, x_0, …, x_{q-1
 y_0, …, y_{s-1}), this module estimates all model parameters by ordinary
 least squares (OLS) per regime, or by maximum likelihood under the
 AB constraint A = Δ Σ_V⁻¹ C, B = Δ Σ_V⁻¹ D when it is requested,
-and saves the result as a ready-to-use model file in ``awesometmc/models/``.
+and saves the result as a ready-to-use model file.
 
 Estimation approach
 -------------------
@@ -40,7 +40,8 @@ Options
     csv                    Path to the simulation CSV (required)
     --constraint ab   Apply the AB constraint
     --delta-zero           Force Δ(k)=0
-    --output PATH          Output .py path (default: awesometmc/models/<auto>.py)
+    --output PATH          Output .py path (default: <model name>.py in the current
+                           directory; an existing file is then not overwritten)
     --model-name NAME      File/class base name (default: model_learned_K…)
     -v, --verbose          Print per-regime fit summaries
 
@@ -56,12 +57,17 @@ from __future__ import annotations
 
 import argparse
 import csv as _csv_mod
+import keyword
 import logging
 import pathlib
+import re
+import shlex
 import sys
 from datetime import datetime
 
 import numpy as np
+
+from awesometmc.utils.csv_checks import step_problem
 
 __all__ = ["fit_supervised"]
 
@@ -75,7 +81,8 @@ _log = logging.getLogger("awesomeTMC.learning.supervised")
 
 def _read_csv(
     path: pathlib.Path,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, int, int, int]:
+    need_r: bool = True,
+) -> tuple[np.ndarray | None, np.ndarray, np.ndarray, int, int, int]:
     """
     Read a simulation CSV and return ``(rs, xs, ys, K, q, s)``.
 
@@ -86,6 +93,8 @@ def _read_csv(
     ----------
     path : pathlib.Path
         Path to the CSV file.
+    need_r : bool
+        If False, the column ``r`` is neither required nor read: ``rs`` is None, K = 0.
 
     Returns
     -------
@@ -99,10 +108,10 @@ def _read_csv(
     Raises
     ------
     ValueError
-        If the CSV is empty, required columns are missing, or data cannot
-        be parsed.
+        If the CSV is empty, required columns are missing, data cannot be parsed or
+        are not finite, or ``n`` does not go up by 1 at each row.
     """
-    with path.open(newline="", encoding="utf-8") as fh:
+    with path.open(newline="", encoding="utf-8-sig") as fh:  # Excel writes a BOM
         reader = _csv_mod.reader(fh)
         header = next(reader)
         header = [h.strip() for h in header]
@@ -114,10 +123,11 @@ def _read_csv(
     # Mandatory columns
     if "n" not in header:
         raise ValueError("Missing required column 'n' in CSV header.")
-    if "r" not in header:
+    if need_r and "r" not in header:
         raise ValueError("Missing required column 'r' in CSV header.")
 
-    idx_r = header.index("r")
+    idx_n = header.index("n")
+    idx_r = header.index("r") if need_r else None
 
     # Detect x_* and y_* columns (ordered by numeric suffix)
     x_cols = sorted(
@@ -148,23 +158,33 @@ def _read_csv(
     y_idx = [header.index(h) for h in y_cols]
 
     N = len(rows)
-    rs = np.empty(N, dtype=int)
+    ns = np.empty(N, dtype=float)
+    rs = np.zeros(N, dtype=int)
     xs = np.empty((N, q), dtype=float)
     ys = np.empty((N, s), dtype=float)
 
     for i, row in enumerate(rows):
         try:
-            r = float(row[idx_r])
-            if r < 0 or not r.is_integer():
-                raise ValueError(f"regime r = {row[idx_r].strip()} is not an integer >= 0")
-            rs[i] = int(r)
+            ns[i] = float(row[idx_n])
+            if need_r:
+                r = float(row[idx_r])
+                if r < 0 or not r.is_integer():
+                    raise ValueError(f"regime r = {row[idx_r].strip()} is not an integer >= 0")
+                rs[i] = int(r)
             for j, xi in enumerate(x_idx):
                 xs[i, j] = float(row[xi])
             for j, yi in enumerate(y_idx):
                 ys[i, j] = float(row[yi])
+            if not (np.isfinite(xs[i]).all() and np.isfinite(ys[i]).all()):
+                raise ValueError("missing or infinite value in the columns x_* or y_*")
         except (ValueError, IndexError) as exc:
             raise ValueError(f"Error parsing CSV row {i + 2}: {exc}") from exc
 
+    problem = step_problem(ns)
+    if problem:
+        raise ValueError(problem)
+    if not need_r:
+        return None, xs, ys, 0, q, s
     K = int(rs.max()) + 1
     return rs, xs, ys, K, q, s
 
@@ -540,7 +560,7 @@ def _generate_model_code(
     Render the source code for a :class:`BaseGSSModel` subclass.
 
     The generated file is self-contained and importable with
-    ``awesometmc-simulate --model <file_stem> …``.
+    ``awesometmc-simulate --model <path of the file> …``.
     """
     K, q, s = params["K"], params["q"], params["s"]
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -548,12 +568,17 @@ def _generate_model_code(
     constraint_line = f"Constraint : {constraint.upper()}" if constraint else "Constraint : none"
     delta_line = "Delta=0    : yes" if delta_zero else "Delta=0    : no"
 
+    # A backslash (Windows path) or a quote would break the docstrings written below.
+    source_csv, file_stem = (
+        t.replace("\\", "/").replace('"', "'") for t in (source_csv, file_stem)
+    )
+
     lines: list[str] = [
         "#!/usr/bin/env python3",
         "# -*- coding: utf-8 -*-",
         '"""',
-        f"awesometmc/models/{file_stem}.py",
-        "=" * (len("awesometmc/models/") + len(file_stem) + 3),
+        f"{file_stem}.py",
+        "=" * (len(file_stem) + 3),
         f"GSS model: K={K} states, q={q} (hidden), s={s} (observed).",
         "",
         "Estimated by supervised OLS from fully-observed (R,X,Y) data.",
@@ -629,12 +654,60 @@ def _generate_model_code(
 
 
 def _class_name_from_stem(stem: str) -> str:
-    """Convert a snake_case file stem to a CamelCase class name."""
-    return "".join(word.capitalize() for word in stem.split("_"))
+    """Convert a file stem to a CamelCase class name, always a valid Python name."""
+    name = "".join(word.capitalize() for word in re.split(r"[\W_]+", stem))
+    return name if name.isidentifier() and not keyword.iskeyword(name) else f"Model{name}"
 
 
 def _auto_model_stem(K: int, q: int, s: int) -> str:
     return f"model_learned_K{K}_q{q}_s{s}"
+
+
+def _output_path(args: argparse.Namespace, auto_stem: str) -> pathlib.Path:
+    """Where to write the model. Called before the fit: a default name that is already
+    taken ends the program there, so that no earlier model is lost."""
+    if args.output is not None:
+        out = pathlib.Path(args.output).resolve()
+        return out if out.suffix == ".py" else out.with_name(f"{out.name}.py")
+    stem = auto_stem if args.model_name is None else pathlib.Path(args.model_name).stem
+    out = pathlib.Path.cwd() / f"{stem}.py"
+    if out.exists():
+        print(f"Error: {out} exists. Give --output to choose the file.", file=sys.stderr)
+        sys.exit(1)
+    return out
+
+
+def _save_model(
+    params: dict,
+    args: argparse.Namespace,
+    out_path: pathlib.Path,
+    csv_path: pathlib.Path,
+    em_note: str | None = None,
+) -> None:
+    """Write the model file, and say how to use it."""
+    stem = out_path.stem if args.model_name is None else pathlib.Path(args.model_name).stem
+    class_name = _class_name_from_stem(stem)
+    code = _generate_model_code(
+        params=params,
+        class_name=class_name,
+        file_stem=stem,
+        source_csv=str(csv_path),
+        constraint=args.constraint,
+        delta_zero=args.delta_zero,
+    )
+    if em_note is not None:
+        code = code.replace(
+            "Estimated by supervised OLS from fully-observed (R,X,Y) data.",
+            f"Estimated by Baum-Welch EM from (X,Y) data — R hidden.  {em_note}",
+        )
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(code, encoding="utf-8")
+
+    print(f"\nModel saved   : {out_path}")
+    print(f"Class name    : {class_name}")
+    print(
+        f"Use with      : awesometmc-simulate --model {shlex.quote(str(out_path))} -N 1000 --seed 42"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -675,7 +748,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--output",
         default=None,
         metavar="PATH",
-        help=("Destination .py file.  Default: awesometmc/models/<auto>.py in the package tree."),
+        help="Destination .py file.  Default: <model name>.py in the current directory.",
     )
     parser.add_argument(
         "--model-name",
@@ -731,6 +804,8 @@ def main() -> None:
         for k in range(K):
             print(f"  Regime k={k}: {(rs == k).sum()} time steps")
 
+    out_path = _output_path(args, _auto_model_stem(K, q, s))
+
     # --- Fit ---
     if args.verbose:
         print(f"\nFitting (constraint={args.constraint!r}, delta_zero={args.delta_zero}) …")
@@ -750,39 +825,7 @@ def main() -> None:
         print(f"Error during fitting: {exc}", file=sys.stderr)
         sys.exit(1)
 
-    # --- Resolve file stem and class name ---
-    # Stem precedence: --model-name > --output stem > auto
-    if args.model_name is not None:
-        stem = pathlib.Path(args.model_name).stem
-    elif args.output is not None:
-        stem = pathlib.Path(args.output).stem
-    else:
-        stem = _auto_model_stem(K, q, s)
-    class_name = _class_name_from_stem(stem)
-
-    # --- Resolve output path ---
-    if args.output is not None:
-        out_path = pathlib.Path(args.output).resolve()
-    else:
-        models_dir = pathlib.Path(__file__).resolve().parent.parent / "models"
-        models_dir.mkdir(parents=True, exist_ok=True)
-        out_path = models_dir / f"{stem}.py"
-
-    # --- Generate and write ---
-    code = _generate_model_code(
-        params=params,
-        class_name=class_name,
-        file_stem=stem,
-        source_csv=str(csv_path),
-        constraint=args.constraint,
-        delta_zero=args.delta_zero,
-    )
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(code, encoding="utf-8")
-
-    print(f"\nModel saved   : {out_path}")
-    print(f"Class name    : {class_name}")
-    print(f"Use with      : awesometmc-simulate --model {stem} -N 1000 --seed 42")
+    _save_model(params, args, out_path, csv_path)
 
     if args.verbose:
         print("\nEstimated P:")
