@@ -130,7 +130,6 @@ import warnings
 import numpy as np
 import pandas as pd
 from scipy.special import logsumexp
-from scipy.stats import multivariate_normal
 
 from awesometmc.classes.GSSParams import GSSParams
 from awesometmc.classes.GSSSimulator import GSSSimulator
@@ -386,7 +385,6 @@ class GSSFilter:
         self._p_rev    : (K, K)                time-reversed transition
                                                p_rev[j,k] = p(r_n=j | r_{n+1}=k)
         self._mu_z     : list[K] of (dim_z,1)  E[Z_n | r_n=k] at stationarity
-        self._P_z_stat : list[K] of (dim_z,dim_z)  E[Z_n Z_n^T | r_n=k] (uncentred)
         self._Sigma    : list[K] of (dim_z,dim_z)  Var[Z_n | r_n=k] (centred)
         self._mu_X     : list[K] of (q,1)      E[X_n | r_n=k]
         self._mu_Y     : list[K] of (s,1)      E[Y_n | r_n=k]
@@ -405,67 +403,25 @@ class GSSFilter:
         # p_rev[j, k] = p(r_n=j | r_{n+1}=k)  under stationarity
         self._p_rev = joint_inf / safe_marg[None, :]  # (K, K)
 
-        # --- Fixed-point iteration for µ(k), P(k) --------------------------
-        # µ(k) = F_k Σ_j p_rev[j,k] µ(j) + b_k
-        # P(k) = F_k Σ_j p_rev[j,k] P(j) F_k^T
-        #      + F_k (Σ_j p_rev[j,k] µ(j)) b_k^T
-        #      + b_k (Σ_j p_rev[j,k] µ(j))^T F_k^T
-        #      + b_k b_k^T + Σ_W(k)
-        mu_list = [p.mu_z0(k).copy() for k in range(K)]
-        P_list = [p.Sigma_z0(k) + p.mu_z0(k) @ p.mu_z0(k).T for k in range(K)]
-
-        MAX_ITER = 1000
-        TOL = 1e-12
-        diff = np.inf
-        self._stationary_ok = True
-        for it in range(MAX_ITER):
-            mu_new: list[np.ndarray] = []
-            P_new: list[np.ndarray] = []
-            for k in range(K):
-                F = p.f_matrix.F(k)
-                b = p.b(k)
-                w_mu = sum(self._p_rev[j, k] * mu_list[j] for j in range(K))
-                w_P = sum(self._p_rev[j, k] * P_list[j] for j in range(K))
-                Fw_mu = F @ w_mu
-                mu_new.append(Fw_mu + b)
-                P_new.append(
-                    _sym(
-                        F @ w_P @ F.T + Fw_mu @ b.T + b @ Fw_mu.T + b @ b.T + p.noise_cov.Sigma_W(k)
-                    )
-                )
-            # Relative to the scale of each component, so that the test does not
-            # depend on the units (P_new[k] ⪰ Σ_W(k) ≻ 0: sd > 0).
-            sd = [np.sqrt(np.diag(P_new[k]))[:, None] for k in range(K)]
-            with np.errstate(invalid="ignore"):  # inf / inf once an explosive moment overflows
-                diff = float(
-                    np.max(  # np.max propagates the NaN of an overflowed moment
-                        [(np.abs(mu_new[k] - mu_list[k]) / sd[k]).max() for k in range(K)]
-                        + [
-                            (np.abs(P_new[k] - P_list[k]) / (sd[k] @ sd[k].T)).max()
-                            for k in range(K)
-                        ]
-                    )
-                )
-            mu_list, P_list = mu_new, P_new
-            if diff < TOL:
-                logger.debug("Stationary moments converged in %d iterations (Δ=%.2e)", it + 1, diff)
-                break
-        else:
-            self._stationary_ok = False
+        radius, mu, Sig = _stationary_moments(
+            self._p_rev,
+            np.array([p.f_matrix.F(k) for k in range(K)]),
+            np.array([p.b(k)[:, 0] for k in range(K)]),
+            np.array([p.noise_cov.Sigma_W(k) for k in range(K)]),
+        )
+        self._stationary_ok = mu is not None
+        if mu is None:
+            mu = np.array([p.mu_z0(k)[:, 0] for k in range(K)], dtype=float)
+            Sig = np.array([p.Sigma_z0(k) for k in range(K)], dtype=float)
             logger.warning(
-                "Stationary moments did not converge after %d iterations (Δ=%.2e): "
-                "no stationary law (explosive regime?). mode='ngh_kf' starts from the "
-                "model's stated initial law instead.",
-                MAX_ITER,
-                diff,
+                "No stationary law (spectral radius of the second moments %.6g): "
+                "mode='ngh_kf' starts from the model's stated initial law instead.",
+                radius,
             )
 
         # Cache stationary moments and their X/Y blocks
-        self._mu_z = mu_list  # µ(k),                  (dim_z, 1)
-        self._P_z_stat = P_list  # uncentred 2nd moment,  (dim_z, dim_z)
-        self._Sigma = [
-            _psd_floor(_sym(P_list[k] - mu_list[k] @ mu_list[k].T)) for k in range(K)
-        ]  # centred Σ(k),          (dim_z, dim_z)
+        self._mu_z = [m.reshape(-1, 1) for m in mu]  # µ(k), (dim_z, 1)
+        self._Sigma = [_psd_floor(S) for S in Sig]  # centred Σ(k), (dim_z, dim_z)
         self._mu_X = [self._mu_z[k][:q] for k in range(K)]
         self._mu_Y = [self._mu_z[k][q:] for k in range(K)]
         self._S_XX = [self._Sigma[k][:q, :q] for k in range(K)]
@@ -704,11 +660,8 @@ class GSSFilter:
             mu_Y_r = self._mu_Y[r]  # (s, 1)
 
             # log p(y_1 | r_1=r) = log π_∞(r) + log N(y_1; µ_Y(r), Σ_YY(r))
-            log_w[r] = _log0(self._pi_inf[r]) + multivariate_normal.logpdf(
-                y1.ravel(),
-                mean=mu_Y_r.ravel(),
-                cov=self._S_YY[r],
-                allow_singular=True,
+            log_w[r] = _log0(self._pi_inf[r]) + _fast_logpdf(
+                (y1 - mu_Y_r).ravel(), *_precompute_gaussian_logpdf(self._S_YY[r])
             )
 
             # Kalman update using pre-computed gain and posterior covariance
@@ -1016,18 +969,18 @@ class GSSFilter:
 
     def _check_cgo(self) -> None:
         """Emit a RuntimeWarning if some C block is not zero (the recursion ignores C)."""
+        from awesometmc.utils.ab_constraint import channel_size
+
         q, K = self._p.q, self._p.K
         worst = 0.0
         for j in range(K):
             for k in range(K):
-                F = self._F[j][k]
-                scale = float(np.linalg.norm(F))
-                if scale > 0.0:
-                    worst = max(worst, float(np.linalg.norm(F[q:, :q])) / scale)
+                if self._p.P[j, k] > 0.0:  # an impossible pair plays no part
+                    worst = max(worst, channel_size(self._F[j][k], self._SW[j][k], q))
         if worst > CGO_TOL:
             warnings.warn(
                 f"mode='cgo' assumes C = 0 (the observation does not read the state), but a "
-                f"C block has relative size {worst:.3e} > CGO_TOL={CGO_TOL:.1e}. The filter "
+                f"C block has size {worst:.3e} > CGO_TOL={CGO_TOL:.1e} in noise units. The filter "
                 f"ignores C: it is exact for the model with C set to zero, not for this one. "
                 f"Use mode='gpb2' for the model as given.",
                 RuntimeWarning,
@@ -1367,6 +1320,35 @@ def _sym(M: np.ndarray) -> np.ndarray:
     return 0.5 * (M + M.T)
 
 
+def _stationary_moments(p_rev, F, b, SW):
+    """Regime means and centred covariances of Z_{n+1} = F_k Z_n + b_k + W at stationarity.
+
+    Solves µ(k) = F_k µ̄_k + b_k, with µ̄_k = Σ_j p_rev[j,k] µ(j), then
+    Σ(k) = F_k (Σ_j p_rev[j,k] [Σ(j) + (µ(j) − µ̄_k)(µ(j) − µ̄_k)^T]) F_k^T + Σ_W(k).
+    Centred: with a large level, E[Z Z^T] − µ µ^T would lose all its digits.
+
+    Returns ``(radius, mu (K, d), Sigma (K, d, d))``, where ``radius`` is the spectral
+    radius of the second-moment recursion; ``mu`` and ``Sigma`` are None when it is not
+    below 1 (no stationary law).
+    """
+    K, d = b.shape
+    # Each component in units of its noise: no effect of the units of Z.
+    sd = np.sqrt(np.diagonal(SW, axis1=1, axis2=2).mean(axis=0))  # (d,)
+    SW, F, b = SW / np.outer(sd, sd), F * sd / sd[:, None], b / sd
+    FF = np.einsum("kab,kcd->kacbd", F, F).reshape(K, d**2, d**2)  # F_k ⊗ F_k
+    T2 = np.einsum("jk,kab->kajb", p_rev, FF).reshape(K * d**2, K * d**2)
+    radius = float(np.abs(np.linalg.eigvals(T2)).max())
+    # Margin: the eigenvalue 1 of an integrated model is computed up to ~1e-5.
+    if radius >= 1.0 - 1e-4:
+        return radius, None, None
+    T1 = np.einsum("jk,kab->kajb", p_rev, F).reshape(K * d, K * d)
+    mu = np.linalg.solve(np.eye(K * d) - T1, b.ravel()).reshape(K, d)
+    dev = mu[:, None] - np.einsum("jk,ja->ka", p_rev, mu)  # (j, k): µ(j) − µ̄_k
+    Q = F @ np.einsum("jk,jka,jkb->kab", p_rev, dev, dev) @ F.swapaxes(-1, -2) + SW
+    Sig = np.linalg.solve(np.eye(K * d**2) - T2, Q.ravel()).reshape(K, d, d)
+    return radius, mu * sd, _sym_stack(Sig) * np.outer(sd, sd)
+
+
 def _precompute_gaussian_logpdf(cov: np.ndarray) -> tuple[np.ndarray, float]:
     """
     Pre-factorise a covariance for fast, repeated Gaussian log-density.
@@ -1423,6 +1405,11 @@ def _fast_logpdf(dev: np.ndarray, prec: np.ndarray, log_norm: float) -> float:
     """
     z = prec @ dev
     return log_norm - 0.5 * float(z @ z)
+
+
+def _sym_stack(M: np.ndarray) -> np.ndarray:
+    """Symmetric part of a stack of matrices."""
+    return 0.5 * (M + M.swapaxes(-1, -2))
 
 
 def _psd_floor(M: np.ndarray) -> np.ndarray:

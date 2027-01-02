@@ -145,3 +145,18 @@ def test_rbpf_close_to_exact():
     assert np.isfinite(llr)
     assert np.abs(Er - ExE).max() < 3e-2
     assert np.abs(Pr - PiE).max() < 5e-2
+
+
+def test_report_experiment_e5_runs(tmp_path):
+    """E5 read a private attribute of the filter that had been removed. Under AB the
+    per-regime variance of X given y_{1:n} is Gamma_k at every step after the first."""
+    matplotlib = pytest.importorskip("matplotlib")
+
+    from awesometmc.experiments import study
+
+    (tmp_path / "figures").mkdir()
+    with matplotlib.rc_context():
+        study._setup_mpl()
+        res = study.exp_closed_form(tmp_path)
+    assert (tmp_path / "figures" / "e5_closed_form.pdf").exists()
+    assert max(res["trace_std_after_n1"].values()) < 1e-12

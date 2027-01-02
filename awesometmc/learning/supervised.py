@@ -175,17 +175,43 @@ def _nearest_spd(M: np.ndarray, eps: float = 1e-8) -> np.ndarray:
     """
     Return the nearest symmetric positive-definite matrix to *M*.
 
-    Symmetrises M, then raises its eigenvalues to *eps* times the largest one
-    (relative, so the fit does not depend on the units of the data; absolute
-    *eps* if M has no positive eigenvalue). This avoids degenerate covariance
-    matrices due to limited data or near-collinear residuals.
+    Symmetrises M, then raises the eigenvalues of its correlation matrix to *eps*
+    times the largest one: the floor does not depend on the unit of each component.
+    A component without a positive variance takes the scale of the largest one
+    (1 if there is none). This avoids degenerate covariance matrices due to
+    limited data or near-collinear residuals.
     """
     M = (M + M.T) / 2.0
-    vals, vecs = np.linalg.eigh(M)
+    var = np.diagonal(M)
+    top = float(var.max())
+    sd = np.sqrt(np.where(var > 0, var, top if top > 0 else 1.0))
+    vals, vecs = np.linalg.eigh(M / np.outer(sd, sd))
     top = float(vals.max())
     vals = np.maximum(vals, eps * top if top > 0 else eps)
-    R = (vecs * vals) @ vecs.T
+    R = (vecs * vals) @ vecs.T * np.outer(sd, sd)
     return (R + R.T) / 2.0
+
+
+def _wls(X: np.ndarray, Y: np.ndarray, w: np.ndarray):
+    """Weighted least squares of Y (N, t) on X (N, d) and a constant.
+
+    Both sides are centred and the columns of X scaled, so that neither the level
+    nor the units of the data make ``lstsq`` drop a direction. Returns the slope
+    (t, d), the intercept (t,) and the weighted covariance (t, t) of the residuals.
+    """
+    wn = w / w.sum()
+    mx, my = wn @ X, wn @ Y
+    Xc, Yc = X - mx, Y - my
+    sd = np.sqrt(wn @ Xc**2)
+    sd = np.where(sd > 1e-13 * np.abs(mx), sd, np.inf)  # a constant column: slope 0
+    rw = np.sqrt(wn)[:, None]
+    slope = np.linalg.lstsq(rw * Xc / sd, rw * Yc, rcond=None)[0].T / sd
+    res = Yc - Xc @ slope.T
+    cov = res.T @ (wn[:, None] * res)
+    # an exact fit leaves a round-off variance: keep it positive, far below the data
+    i = np.arange(len(cov))
+    cov[i, i] = np.maximum(cov[i, i], 1e-14 * (wn @ Yc**2))
+    return slope, my - slope @ mx, cov
 
 
 def _spd_noise_blocks(SU, Dt, SV, delta_zero=False):
@@ -224,22 +250,13 @@ def _fit_ab(
     """
     from awesometmc.utils.ab_constraint import compute_AB
 
-    rw = np.sqrt(w)[:, None]
     X1, Y1 = Z_next[:, :q], Z_next[:, q:]
-    one = np.ones((len(w), 1))
-
-    def ols(target, design):
-        theta = np.linalg.lstsq(rw * design, rw * target, rcond=None)[0]
-        res = target - design @ theta
-        return theta.T, (res.T @ (w[:, None] * res)) / w.sum()
-
-    theta_y, SV = ols(Y1, np.hstack([Z_curr, one]))
-    C, D, b_y = theta_y[:, :q], theta_y[:, q:-1], theta_y[:, -1:]
-    theta_x, Se = ols(X1, one if delta_zero else np.hstack([Y1, one]))
-    M, c = np.zeros((q, s)) if delta_zero else theta_x[:, :-1], theta_x[:, -1:]
+    CD, b_y, SV = _wls(Z_curr, Y1, w)
+    C, D = CD[:, :q], CD[:, q:]
+    M, c, Se = _wls(0.0 * Y1 if delta_zero else Y1, X1, w)
     SU, Dt, SV = _spd_noise_blocks(Se + M @ SV @ M.T, M @ SV, SV, delta_zero)
     A, B = compute_AB(C, D, Dt, SV)  # from the (possibly floored) Σ_W: AB exact
-    return A, B, C, D, SU, Dt, SV, np.vstack([c + M @ b_y, b_y])
+    return A, B, C, D, SU, Dt, SV, np.concatenate([c + M @ b_y, b_y])[:, None]
 
 
 def _fit_regime(
@@ -265,9 +282,7 @@ def _fit_regime(
 
     OLS model
     ---------
-    Z_{n+1} ≈ [Z_n | 1] Θ   with   Θ ∈ ℝ^{(dim_z+1) × dim_z}
-
-    The first *dim_z* rows of Θᵀ give F, the last row gives bᵀ.
+    Z_{n+1} ≈ F Z_n + b, by :func:`_wls`.
     The noise covariance is estimated as the sample covariance of the
     residuals (MLE, divided by N_k).
 
@@ -280,20 +295,9 @@ def _fit_regime(
     if constraint == "ab":
         return _fit_ab(Z_curr, Z_next, np.ones(N_k), q, s, delta_zero)
 
-    # Augment Z_curr with a constant column for bias estimation
-    Z_aug = np.hstack([Z_curr, np.ones((N_k, 1))])  # (N_k, dim_z+1)
-
     # OLS — minimum-norm solution handles underdetermined cases
-    Theta, _, _, _ = np.linalg.lstsq(Z_aug, Z_next, rcond=None)
-    # Theta : (dim_z+1, dim_z)
-
-    F_full = Theta[:dim_z, :].T  # (dim_z, dim_z)
-    b_full = Theta[dim_z, :].reshape(dim_z, 1)  # (dim_z, 1)
-
-    # Residuals and noise covariance (MLE)
-    residuals = Z_next - Z_aug @ Theta  # (N_k, dim_z)
-    SigW = (residuals.T @ residuals) / N_k
-    SigW = (SigW + SigW.T) / 2.0  # symmetrise
+    F_full, b_full, SigW = _wls(Z_curr, Z_next, np.ones(N_k))
+    b_full = b_full.reshape(dim_z, 1)
 
     # Extract blocks
     A = F_full[:q, :q]  # (q, q)

@@ -87,14 +87,9 @@ def _load_csv(path: pathlib.Path, N: int, p: int) -> np.ndarray:
             raise ValueError(f"CSV {path} has {arr.shape[0]} rows, need at least N={N}.")
         return arr[:N]
     try:
-        arr = np.loadtxt(path, delimiter=",")
+        arr = np.loadtxt(path, delimiter=",", ndmin=2)
     except ValueError:
-        arr = np.loadtxt(path, delimiter=",", skiprows=1)  # header present
-    arr = np.atleast_2d(np.asarray(arr, dtype=float))
-    if arr.shape[0] == 1 and p != 1:  # a single row read as (1, p)
-        arr = arr.reshape(1, -1)
-    if arr.ndim == 1:
-        arr = arr.reshape(-1, 1)
+        arr = np.loadtxt(path, delimiter=",", skiprows=1, ndmin=2)  # header present
     if arr.shape[0] < N:
         raise ValueError(f"CSV {path} has {arr.shape[0]} rows, need at least N={N}.")
     if arr.shape[1] != p:

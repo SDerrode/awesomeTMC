@@ -27,7 +27,9 @@ likelihood under the constraint, with the final posteriors γ_n(k) as weights.
 
 With ``--constraint-each-iter`` this constrained fit is the M-step itself: the
 constraint holds throughout the optimisation, and the result is a (local)
-maximum of the likelihood under the constraint.
+maximum of the likelihood under the constraint. The likelihood never decreases
+from the second iteration on; the starting point is not constrained, so the first
+step can lower it.
 
 Initialisation
 --------------
@@ -81,6 +83,7 @@ from awesometmc.learning.supervised import (
     _nearest_spd,
     _read_csv,
     _spd_noise_blocks,
+    _wls,
 )
 
 __all__ = ["fit_semi_supervised"]
@@ -208,9 +211,11 @@ def _apply_constraints(
 
 def _collapsed(SigW: np.ndarray, Z: np.ndarray, rel: float = 1e-6) -> bool:
     """True when a regime noise covariance is (nearly) singular on the scale of
-    the data: the regime was fitted on too few points and its likelihood blows up."""
-    scale = float(np.linalg.eigvalsh(np.atleast_2d(np.cov(Z, rowvar=False))).max())
-    return float(np.linalg.eigvalsh(0.5 * (SigW + SigW.T)).min()) < rel * scale
+    the data (each component in units of its standard deviation): the regime was
+    fitted on too few points and its likelihood blows up."""
+    sd = Z.std(axis=0)
+    sd = np.where(sd > 0, sd, 1.0)
+    return float(np.linalg.eigvalsh(0.5 * (SigW + SigW.T) / np.outer(sd, sd)).min()) < rel
 
 
 def _weighted_fit(
@@ -236,12 +241,9 @@ def _weighted_fit(
     Weighted maximum-likelihood fit for one regime: least squares, or :func:`_fit_ab`
     under the AB constraint.
 
-    sqrt-w trick: solve  diag(√w) [Z_curr | 1] Θ ≈ diag(√w) Z_next
-    via :func:`numpy.linalg.lstsq`.
-
     Returns the same 8-tuple as :func:`awesometmc.learning.supervised._fit_regime`.
     """
-    N_pairs, dim_z = Z_curr.shape
+    dim_z = Z_curr.shape[1]
     Wsum = w.sum()
     if constraint == "ab" and Wsum >= floor_w:
         try:
@@ -249,25 +251,14 @@ def _weighted_fit(
         except ValueError:
             pass  # singular Σ_V: unconstrained fit below, with a warning
     if Wsum < floor_w:
-        # Degenerate regime — return identity dynamics with large noise
+        # Degenerate regime — return identity dynamics with the variance of the data
         _log.warning("Regime has total weight ≈ 0; resetting to identity dynamics.")
         F = np.eye(dim_z)
         b = np.zeros((dim_z, 1))
-        SigW = np.eye(dim_z)
+        SigW = _nearest_spd(np.cov(Z_curr, rowvar=False))
     else:
-        sqrt_w = np.sqrt(np.clip(w, 0.0, None))
-        Z_aug = np.hstack([Z_curr, np.ones((N_pairs, 1))])  # (N-1, dim_z+1)
-        Z_aug_w = sqrt_w[:, None] * Z_aug
-        Z_next_w = sqrt_w[:, None] * Z_next
-
-        Theta, _, _, _ = np.linalg.lstsq(Z_aug_w, Z_next_w, rcond=None)
-        F = Theta[:dim_z, :].T
-        b = Theta[dim_z, :].reshape(dim_z, 1)
-
-        residuals = Z_next - Z_aug @ Theta
-        # Weighted MLE covariance: Σ = Σₙ wₙ rₙ rₙᵀ / Σₙ wₙ
-        SigW = (residuals.T @ (w[:, None] * residuals)) / Wsum
-        SigW = (SigW + SigW.T) / 2.0
+        F, b, SigW = _wls(Z_curr, Z_next, np.clip(w, 0.0, None))
+        b = b.reshape(dim_z, 1)
 
     A = F[:q, :q]
     B = F[:q, q:]
@@ -398,11 +389,11 @@ def _initialize_params_from_R(
             # Fallback for tiny clusters
             F = np.eye(dim_z)
             b = np.zeros((dim_z, 1))
-            SigW = Z_global_cov + 0.1 * np.eye(dim_z)
+            SigW = 1.1 * Z_global_cov
 
         if _collapsed(SigW, Z):  # a tiny cluster fitted (almost) exactly
             F, b = np.eye(dim_z), np.zeros((dim_z, 1))
-            SigW = Z_global_cov + 0.1 * np.eye(dim_z)
+            SigW = 1.1 * Z_global_cov
         F_list.append(F)
         b_list.append(b)
         SigW_list.append(_nearest_spd(SigW))
@@ -423,6 +414,18 @@ def _initialize_params_from_R(
 # ---------------------------------------------------------------------------
 # One EM run
 # ---------------------------------------------------------------------------
+
+
+def _e_step(Z, P, pi0, mu_z0_list, Sigma_z0_list, F_list, b_list, SigW_list):
+    """Regime posteriors gamma (N, K), xi (N-1, K, K) and log L of the model on Z."""
+    log_P = np.log(np.clip(P, _LOG_FLOOR, None))
+    log_pi0 = np.log(np.clip(pi0, _LOG_FLOOR, None))
+    # Initial-state emission term: log N(Z_0; μ_z0(k), Σ_z0(k))
+    log_init = np.array(
+        [float(_log_mvn_batch(Z[0:1], m, S)[0]) for m, S in zip(mu_z0_list, Sigma_z0_list)]
+    )
+    log_emis = _compute_log_emissions(Z, F_list, b_list, SigW_list)  # (N-1, K)
+    return _forward_backward(log_pi0 + log_init, log_P[None, :, :] + log_emis[:, None, :])
 
 
 def _em_run(
@@ -451,7 +454,9 @@ def _em_run(
     Returns
     -------
     params : dict   — same keys as fit_supervised
-    info   : dict   — {log_lik, log_lik_history, n_iter, converged, init_seed}
+    info   : dict   — {log_lik, log_lik_history, n_iter, converged, init_seed};
+             ``log_lik`` is that of the returned model, ``log_lik_history`` that of the
+             EM iterates (before the final refit of the initial law and the constraint)
     """
     dim_z = q + s
     N = Z.shape[0]
@@ -466,19 +471,9 @@ def _em_run(
     converged = False
 
     for it in range(max_iter):
-        log_P = np.log(np.clip(P, _LOG_FLOOR, None))
-        log_pi0 = np.log(np.clip(pi0, _LOG_FLOOR, None))
-
-        # Initial-state emission term: log N(Z_0; μ_z0(k), Σ_z0(k))
-        log_init = np.array(
-            [float(_log_mvn_batch(Z[0:1], mu_z0_list[k], Sigma_z0_list[k])[0]) for k in range(K)]
+        gamma, xi, log_lik = _e_step(
+            Z, P, pi0, mu_z0_list, Sigma_z0_list, F_list, b_list, SigW_list
         )
-
-        # E-step
-        log_emis = _compute_log_emissions(Z, F_list, b_list, SigW_list)  # (N-1, K)
-        gamma, xi, log_lik = _forward_backward(
-            log_pi0 + log_init, log_P[None, :, :] + log_emis[:, None, :]
-        )  # gamma (N, K), xi (N-1, K, K)
 
         log_lik_history.append(log_lik)
         if verbose:
@@ -539,6 +534,10 @@ def _em_run(
             mu = (w[:, None] * Z).sum(axis=0) / denom_k
             centered = Z - mu
             cov = (centered.T @ (w[:, None] * centered)) / denom_k
+            if _collapsed(cov, Z):
+                # the regime holds (almost) one point: its singular law would inflate
+                # the Z_0 term of log L, on which the best run is chosen
+                continue
             mu_z0_list[k] = mu.reshape(dim_z, 1)
             Sigma_z0_list[k] = _nearest_spd(cov)
 
@@ -587,6 +586,11 @@ def _em_run(
         SU_list.append(SU)
         Dt_list.append(Dt)
         SV_list.append(SV)
+        F_list[k] = np.block([[A, B], [C, D]])
+        SigW_list[k] = np.block([[SU, Dt], [Dt.T, SV]])
+
+    # log L of the model returned: the steps after the loop have changed it
+    log_lik = _e_step(Z, P, pi0, mu_z0_list, Sigma_z0_list, F_list, b_list, SigW_list)[2]
 
     params = {
         "K": K,
@@ -606,7 +610,7 @@ def _em_run(
         "b_list": b_list,
     }
     info = {
-        "log_lik": log_lik_history[-1],
+        "log_lik": log_lik,
         "log_lik_history": log_lik_history,
         "n_iter": len(log_lik_history),
         "converged": converged,
@@ -698,9 +702,10 @@ def fit_semi_supervised(
     -----
     Under ``constraint="ab"`` the M-step has a closed form (two regressions, see
     :func:`awesometmc.learning.supervised._fit_ab`), so that the log-likelihood
-    is non-decreasing in both modes. With the default
-    ``constraint_each_iter=False``, ``log_lik`` is that of the unconstrained EM,
-    not of the returned constrained model.
+    is non-decreasing in both modes (with ``constraint_each_iter``, from the second
+    iteration on: the starting point is not constrained). ``best_log_lik`` and ``all_log_liks`` are those
+    of the models each run would return (constraint and final initial law included), and
+    the best run is chosen on them; ``log_lik_history`` is that of the EM iterates.
     """
     if constraint not in (None, "ab"):
         raise ValueError(f"constraint must be None or 'ab', got {constraint!r}")

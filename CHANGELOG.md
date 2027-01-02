@@ -7,6 +7,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **`mode="ngh_kf"`, stationary moments** (also `stationary_moments`, `with_stationary_init`): solved as a
+  linear system, with centred covariances, instead of a fixed-point iteration. With a level above about 1e6
+  times the noise, a stable model was declared without a stationary law, and the regime probabilities were
+  wrong (up to 0.4 at the first step at 1e8). A slow model (spectral radius up to about 0.9999) is now
+  recognised as stable, and a random walk with a very diffuse initial law as not stationary.
+- **`mode="ngh_kf"`, first step with s ≥ 2**: with components of Y in very different units (ratio 1e5), a
+  sound covariance was taken for a singular one (wrong regime probabilities, log-likelihood −∞).
+- **"C = 0" test** (`imm_domain_residual`, `exactness_domains`, `awesometmc-check`, warnings of
+  `mode="cgo"` and of the smoothers): C is measured in noise units. With X in a unit 1e6 times smaller, any
+  model was declared "C = 0, exact filter available". **The values of `imm_domain_residual` change.**
+- **Pair-indexed models**: a block C ≠ 0 on a pair of probability 0 no longer gives a warning.
+- **`chain_log_likelihood`, `family_lrt`**: the forward pass runs in the log domain; a forbidden
+  transition with an outlier gave NaN.
+- **`exact_mixture_smoother`, `exact_mixture_filter`, `imm_bank`, `gpb2_bank`** (references of the
+  experiments): log 0 = −∞ instead of log 1e-300; an outlier made an impossible regime certain.
+- **Learning** (`fit_supervised`, `fit_semi_supervised`, `fit_em_c0`): the regressions are centred and
+  scaled, and the covariance floor is set on the correlation matrix. With a level of 1e6 times the noise a
+  coefficient was lost without a message (M = 1.00 instead of 0.59); with X in a unit 1e5 times larger than Y,
+  Σ_U was 100 times too large.
+- **`fit_em_c0`**: a fitted chain without a stationary law gets N(b^Y, Σ_V) as its initial law, with a
+  warning, instead of moments that had not converged.
+  In experiment S14 the column "omega stationary" changes (62 decreasing runs become 53 at N = 10): a run now
+  stops where the chain has no stationary law.
+- **`fit_em_c0`**: the k-means start gave each label to the next transition. On a fast-switching chain the
+  start mixed the regimes and the EM could stop at a poor local maximum.
+- **`fit_semi_supervised`**: `best_log_lik` and `all_log_liks` are those of the models returned (constraint
+  and final initial law included), and the best run is chosen on them. They were those of the last EM
+  iterate, before the constraint. **The run selected can change.** The initial law of a regime
+  that holds a single point is no longer refitted: it was singular, and made the likelihood explode.
+- **`experiments.cns_exactness`** (exactness-domains paper): off AB, the constant-gain filter of E4, E6, E11,
+  E12 and of the figure is the one the paper defines (read-out M_k y + c_k). `mode="ngh_kf"` uses there the
+  stationary regression gains, which is another filter: E12 printed 1.3e-3 instead of 0.15. E4 runs 1000
+  seeds instead of 25; its late/early ratios of 0.40 to 0.85 were an effect of the 25 seeds.
+- **`experiments.study`** (experimental report): E5 read a private attribute removed in an earlier version,
+  so that the whole report stopped there.
+- **`make_input`**: a one-column CSV without a `u_0` header is accepted (it was refused as having 1 row).
+
+### Added
+- **`experiments.cns_exactness`**: slopes of the IMM and GPB2 gaps near C = 0 with a state memory (E3,
+  second part); every model is checked to be mean-square stable.
+
+### Changed
+- **Smoothers, `regime_smoother`, `chain_log_likelihood`**: a `RuntimeWarning` says when the model is not
+  in the family on which the result is exact (tolerances of `GSSFilter`). Results are unchanged.
+
 ## [4.2.0] — 2027-01-02
 
 Corrections from the 2027-01 audit. The constant-gain filter (`mode="ngh_kf"`) was wrong in three cases:

@@ -47,6 +47,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from awesometmc.filter.gss_filter import _log0, _sym_stack
+
 __all__ = [
     "exact_mixture_filter",
     "single_kalman_filter",
@@ -207,7 +209,7 @@ def exact_mixture_filter(params, ys, us=None):
     hyps = []
     for k in range(K):
         z, Pc, ll = _kalman_exact_y_update(mu0[k], Sig0[k], y1, H)
-        hyps.append({"z": z, "P": Pc, "logw": float(np.log(pi0[k] + 1e-300) + ll), "r": k})
+        hyps.append({"z": z, "P": Pc, "logw": float(_log0(pi0[k]) + ll), "r": k})
     E_x[0], Var_x[0], pis[0] = _collect(hyps, q, K)
 
     # n >= 1 : branch each hypothesis by the K next regimes.
@@ -222,7 +224,7 @@ def exact_mixture_filter(params, ys, us=None):
                     z_pred = z_pred + G[k] @ us[n - 1].reshape(p_in, 1)  # u_{n-1}
                 P_pred = F[k] @ h["P"] @ F[k].T + SW[k]
                 z, Pc, ll = _kalman_exact_y_update(z_pred, P_pred, yn, H)
-                logw = h["logw"] + float(np.log(P[j, k] + 1e-300)) + ll
+                logw = h["logw"] + float(_log0(P[j, k])) + ll
                 new.append({"z": z, "P": Pc, "logw": logw, "r": k})
         hyps = new
         E_x[n], Var_x[n], pis[n] = _collect(hyps, q, K)
@@ -372,14 +374,10 @@ def _bank_setup(params, ys, us):
     zs[0], Ps[0], ll = _kalman_exact_y_update_batch(
         np.array(mu0), np.array(Sig0), ys[0].reshape(s, 1), H
     )
-    la = np.log(pi0 + 1e-300) + ll
+    la = _log0(pi0) + ll
     loglik = _logsumexp(la)
     alpha[0] = np.exp(la - loglik)
     return np.array(F), np.array(SW), drift, H, ys, zs, Ps, alpha, loglik
-
-
-def _sym_stack(P):
-    return 0.5 * (P + P.swapaxes(-1, -2))
 
 
 def imm_bank(params, ys, us=None):

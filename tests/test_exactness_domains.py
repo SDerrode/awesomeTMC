@@ -3,6 +3,8 @@ gauges of the committed experiment suite and the exact mixture filter."""
 
 from __future__ import annotations
 
+import pytest
+
 from awesometmc.experiments.cns_exactness import (
     ab_model,
     cgo_memory_model,
@@ -181,6 +183,45 @@ def test_jmls_in_cross_annihilation_family_is_not_constant_gain_exact():
         worst_gpb2 = max(worst_gpb2, _rel(gpb2_filter(p, ys)[0], ex_exact))
     assert worst_cg > 1e-4, f"constant-gain filter unexpectedly exact: {worst_cg:.2e}"
     assert worst_gpb2 < 1e-12, f"GPB2 should be exact: {worst_gpb2:.2e}"
+
+
+def test_constant_gain_filter_of_the_paper():
+    """Off AB, the experiments ran the stationary regression gains of ngh_kf instead
+    of the read-out M_k y + c_k of the paper. E12 (diagonal Sigma_u): the regime
+    posterior is exact, so E[X_n] is known in closed form from it."""
+    import numpy as np
+
+    from awesometmc.experiments.cns_exactness import _exact_mean, _run_cg, ab_model, jmls_model
+    from awesometmc.experiments.reference_filters import exact_mixture_filter
+    from awesometmc.experiments.study import _simulate
+
+    p = ab_model(0.4)  # AB: exact in mean, variance and posterior
+    ys = _simulate(p, 8, seed=3)[2]
+    for got, want in zip(_run_cg(p, ys), exact_mixture_filter(p, ys)):
+        np.testing.assert_allclose(got, want, atol=1e-12)
+
+    p = jmls_model(full_su=False)
+    ys = _simulate(p, 8, seed=3)[2]
+    ex, _, pi = exact_mixture_filter(p, ys)
+    got, _, got_pi = _run_cg(p, ys)
+    np.testing.assert_allclose(got_pi, pi, atol=1e-12)
+    M = np.array([p.noise_cov.M(k) for k in range(p.K)])  # no offset in this model
+    want = np.einsum("nk,kqs,ns->nq", pi, M, np.reshape(ys, (-1, p.s)))
+    np.testing.assert_allclose(got[1:], want[1:], atol=1e-12)
+    np.testing.assert_allclose(_exact_mean(p, ys), ex, atol=1e-12)
+
+
+def test_experiment_models_are_mean_square_stable():
+    """rho(F_r) < 1 in every regime does not make the switching system stable."""
+    import numpy as np
+
+    from awesometmc.experiments.cns_exactness import _params
+
+    with pytest.raises(ValueError, match="mean-square stable: False"):
+        _params(
+            A=[0.5, 0.5], B=[4.0, 0.0], C=[0.0, 4.0], D=[0.5, 0.5], SU=[1, 1], Dt=[0, 0],
+            SV=[1, 1], p_switch=0.5, P=np.full((2, 2), 0.5),
+        )  # fmt: skip
 
 
 def test_constant_gain_agrees_with_ab_holds():
