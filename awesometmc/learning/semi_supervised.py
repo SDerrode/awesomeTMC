@@ -21,14 +21,13 @@ Parameters are estimated by **Expectation-Maximisation** (Baum-Welch):
   M-step   closed-form weighted updates of P, π₀, F(k), b(k), Σ_W(k)
            (weighted OLS with weights γ_{n+1}(k))
 
-By default the optional AB projection on (A, B)
-(and Δ=0) is applied **only once** on the converged parameters at the end
-of EM — log-likelihood remains monotonically non-decreasing during EM
-iterations.
+By default the optional AB constraint (and Δ=0) is applied **only once**, at
+the end of an unconstrained EM: each regime is refitted by weighted maximum
+likelihood under the constraint, with the final posteriors γ_n(k) as weights.
 
-With ``--constraint-each-iter`` the projection is applied at *every*
-M-step (Generalized-EM): the constraint is satisfied throughout the
-optimisation but log-likelihood monotonicity is no longer guaranteed.
+With ``--constraint-each-iter`` this constrained fit is the M-step itself: the
+constraint holds throughout the optimisation, and the result is a (local)
+maximum of the likelihood under the constraint.
 
 Initialisation
 --------------
@@ -49,9 +48,9 @@ Options
     csv                    Path to the (R,X,Y) or (X,Y) CSV.  If 'r' is
                            present it is *ignored*.
     -K, --K                Number of regimes (required)
-    --constraint ab   Apply the AB projection
-    --delta-zero           Force Δ(k)=0 before the projection
-    --constraint-each-iter Apply the projection at every M-step (GEM mode);
+    --constraint ab   Fit under the AB constraint
+    --delta-zero           Force Δ(k)=0
+    --constraint-each-iter Apply the constraint at every M-step;
                            otherwise it is applied only once at the end of EM
     --n-inits              Number of random restarts (default 10)
     --max-iter             Maximum EM iterations per run (default 100)
@@ -76,6 +75,7 @@ from scipy.linalg import solve_triangular
 from awesometmc.filter.gss_smoother import _forward_backward
 from awesometmc.learning.supervised import (
     _class_name_from_stem,
+    _fit_ab,
     _fit_regime,
     _generate_model_code,
     _nearest_spd,
@@ -154,7 +154,7 @@ def _compute_log_emissions(
 
 
 # ---------------------------------------------------------------------------
-# Constraint projection (delta_zero + AB) — shared by GEM and post-hoc paths
+# Constraint projection (delta_zero + AB) without data
 # ---------------------------------------------------------------------------
 
 
@@ -175,8 +175,9 @@ def _apply_constraints(
     """
     Apply optional Δ=0 and AB projection to one regime's blocks.
 
-    Used both inside the M-step (Generalized-EM) and as a one-shot
-    post-hoc projection on the final converged parameters.
+    The AB constraint is normally fitted from the data by :func:`_fit_ab`; this
+    projection of given blocks is the fallback when a regime has too little
+    data for it (b and Σ_U are then left as they are).
 
     Parameters
     ----------
@@ -232,7 +233,8 @@ def _weighted_fit(
     np.ndarray,  # b
 ]:
     """
-    Weighted least-squares fit for one regime, plus optional AB projection.
+    Weighted maximum-likelihood fit for one regime: least squares, or :func:`_fit_ab`
+    under the AB constraint.
 
     sqrt-w trick: solve  diag(√w) [Z_curr | 1] Θ ≈ diag(√w) Z_next
     via :func:`numpy.linalg.lstsq`.
@@ -241,6 +243,11 @@ def _weighted_fit(
     """
     N_pairs, dim_z = Z_curr.shape
     Wsum = w.sum()
+    if constraint == "ab" and Wsum >= floor_w:
+        try:
+            return _fit_ab(Z_curr, Z_next, np.clip(w, 0.0, None), q, s, delta_zero)
+        except ValueError:
+            pass  # singular Σ_V: unconstrained fit below, with a warning
     if Wsum < floor_w:
         # Degenerate regime — return identity dynamics with large noise
         _log.warning("Regime has total weight ≈ 0; resetting to identity dynamics.")
@@ -437,10 +444,9 @@ def _em_run(
     Parameters
     ----------
     constraint_each_iter : bool
-        If True, apply the constraint (Δ=0 and/or AB) at every M-step
-        (Generalized-EM, log-lik may not be monotone).
-        If False (default), run EM unconstrained and apply the constraint
-        once on the final converged parameters.
+        If True, apply the constraint (Δ=0 and/or AB) at every M-step.
+        If False (default), run EM unconstrained and refit once under the
+        constraint with the final posteriors.
 
     Returns
     -------
@@ -538,7 +544,7 @@ def _em_run(
 
     # ----- Decompose final F / Σ_W into A,B,C,D / Σ_U,Δ,Σ_V -----
     # When constraint_each_iter is False and (constraint or delta_zero) is
-    # set, apply the projection here, ONCE, on the converged parameters.
+    # set, apply the constraint here, ONCE, with the final posteriors.
     apply_post_hoc = (not constraint_each_iter) and (constraint is not None or delta_zero)
     A_list, B_list, C_list, D_list = [], [], [], []
     SU_list, Dt_list, SV_list = [], [], []
@@ -552,7 +558,14 @@ def _em_run(
         SU = S[:q, :q]
         Dt = S[:q, q:]
         SV = S[q:, q:]
-        if apply_post_hoc:
+        if apply_post_hoc and constraint == "ab":
+            fit = _weighted_fit(Z[:-1], Z[1:], gamma[1:, k], q, s, constraint, delta_zero)
+            refitted = not _collapsed(np.block([[fit[4], fit[5]], [fit[5].T, fit[6]]]), Z)
+        else:
+            refitted = False
+        if refitted:
+            A, B, C, D, SU, Dt, SV, b_list[k] = fit
+        elif apply_post_hoc:  # Δ = 0 only, or a regime with too few points to refit
             A, B, C, D, SU, Dt, SV = _apply_constraints(
                 A,
                 B,
@@ -662,14 +675,13 @@ def fit_semi_supervised(
     ----------
     xs, ys : ndarrays of shape (N, q) and (N, s)
     K      : int — number of regimes
-    constraint : None | 'a' | 'b' | 'su'
-        AB projection target.
-    delta_zero : if True, force Δ(k)=0 before the AB step.
+    constraint : None | 'ab'
+        If ``'ab'``, fit under A = Δ Σ_V⁻¹ C, B = Δ Σ_V⁻¹ D.
+    delta_zero : if True, force Δ(k)=0.
     constraint_each_iter : bool, default False
-        If True, apply ``constraint`` and ``delta_zero`` at *every* M-step
-        (Generalized-EM — log-likelihood may not be monotone).
-        If False (default), EM runs unconstrained and the projection is
-        applied **once** on the converged parameters of the best run.
+        If True, apply ``constraint`` and ``delta_zero`` at *every* M-step.
+        If False (default), EM runs unconstrained and each regime is refitted
+        **once** under the constraint, with the final posteriors as weights.
     n_inits  : number of independent EM runs from different k-means seeds.
     max_iter : maximum EM iterations per run.
     tol      : convergence threshold on |Δ log L|.
@@ -684,12 +696,11 @@ def fit_semi_supervised(
 
     Notes
     -----
-    With ``constraint_each_iter=True`` the procedure becomes a *Generalized
-    EM*: the log-likelihood is *not* guaranteed to be monotonically
-    non-decreasing.  Convergence is monitored on |Δ log L| (absolute value).
-    With the default ``constraint_each_iter=False``, the EM iterations are
-    standard (monotone log-likelihood) and the constraint is enforced as a
-    post-hoc projection — matching the supervised estimator's behaviour.
+    Under ``constraint="ab"`` the M-step has a closed form (two regressions, see
+    :func:`awesometmc.learning.supervised._fit_ab`), so that the log-likelihood
+    is non-decreasing in both modes. With the default
+    ``constraint_each_iter=False``, ``log_lik`` is that of the unconstrained EM,
+    not of the returned constrained model.
     """
     if constraint not in (None, "ab"):
         raise ValueError(f"constraint must be None or 'ab', got {constraint!r}")
@@ -777,22 +788,20 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=["ab"],
         default=None,
         metavar="TARGET",
-        help="AB projection: A = Δ Σ_V⁻¹ C, "
+        help="Fit under A = Δ Σ_V⁻¹ C, "
         "B = Δ Σ_V⁻¹ D.  By default applied once at the end of EM; "
-        "with --constraint-each-iter applied at every M-step "
-        "(GEM, log-lik may not be monotone).",
+        "with --constraint-each-iter applied at every M-step.",
     )
     p.add_argument(
         "--delta-zero",
         action="store_true",
-        help="Force Δ(k)=0 before the projection.",
+        help="Force Δ(k)=0.",
     )
     p.add_argument(
         "--constraint-each-iter",
         action="store_true",
         dest="constraint_each_iter",
-        help="Apply --constraint / --delta-zero at every M-step "
-        "(Generalized-EM).  Default: apply once at the end.",
+        help="Apply --constraint / --delta-zero at every M-step.  Default: apply once at the end.",
     )
     p.add_argument("--n-inits", type=int, default=10, metavar="N", help="Number of EM restarts.")
     p.add_argument(

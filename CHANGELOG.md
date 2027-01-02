@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **`mode="ngh_kf"` with data in small units**: covariances were floored at an absolute 1e-9, which gave
+  wrong regime probabilities (error 0.3 to 0.6) without a warning as soon as a variance was below 1e-9.
+  Only negative eigenvalues are now corrected, and the stationary moments converge on a relative test.
+- **`mode="ngh_kf"` on a plain `GSSParams`** that satisfies AB (GUI, `awesometmc-filter`): the gains are
+  now read from the blocks, as for an `NGHMSMParams`. With an explosive regime the filter returned wrong
+  probabilities or NaN (4.0.0 only fixed `NGHMSMParams`). `joseph=True` has no effect under AB.
+- **`mode="ngh_kf"` without a stationary law**: the second step was wrong (error about 0.3 on the regime
+  probabilities) when the stated initial law was not of the form X = M Y + c + noise. The first transition
+  now uses the GPB2 step, which is exact there.
+- **Smoothers and exogenous inputs**: a model with `p > 0` was smoothed as if u = 0; it now raises a
+  `ValueError`.
+- **Learning with `constraint="ab"`** (supervised and semi-supervised): A and B were replaced but b and
+  Σ_U kept from the free fit, which biased the state prediction on data with a nonzero mean. The fit is now
+  the maximum of the likelihood under AB, in closed form; with `constraint_each_iter=True` the
+  log-likelihood of the EM is now non-decreasing.
+- **`exactness_domains`**: a model on the IMM or constant-gain domain is always on the GPB2 domain (an AB
+  residual between 1e-10 and 1e-6 gave "constant gain exact, GPB2 not exact").
+- **Relative residuals** (`ab_residual_max`, `cross_annihilation_residual`): a block that is 0 up to
+  round-off no longer counts as 100 % wrong; the scales are floored at 1e-4 in noise units.
+- **`awesometmc-check`**: a model with C = 0 is labelled CGOMSM1 with an exact filter available, whether AB
+  holds or not; the report lists the exact modes. The exit status still tests AB.
+
+### Added
+- `ab_residual_max` is also available from `awesometmc.utils.exactness`, with the two other residuals.
+
 ### Changed
 - **GUI, density tab**: the three plotting functions (s = 1, s = 2, s > 2) share one marginal-panel
   method; at s = 1 the legend now uses the same "μ, σ" format as the other cases.

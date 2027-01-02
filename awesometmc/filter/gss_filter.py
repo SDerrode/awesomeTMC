@@ -114,7 +114,8 @@ with H_k := Σ_YX(k) Σ_XX(k)^{-1} and R_k := S_k - H_k Σ_XX(k) H_k^T.
 Both forms give the same constant covariance under stationarity; Joseph
 preserves symmetry / PSD under finite-precision arithmetic. The Joseph
 form is selected by passing ``joseph=True`` to the constructor (default
-``joseph=False``).
+``joseph=False``). It only matters for a model that violates AB: under AB the
+posterior covariance is read in closed form from the noise blocks.
 """
 
 from __future__ import annotations
@@ -217,7 +218,8 @@ class GSSFilter:
         (Only used when ``mode="ngh_kf"``.) If True, the mode-conditional
         posterior covariance uses the Joseph form (paper App. E) instead of
         the short form. Mathematically equivalent under stationarity;
-        numerically more stable.
+        numerically more stable. No effect on an AB-constrained model, whose
+        posterior covariance has a closed form.
     mode : {"ngh_kf", "gpb2", "cgo"} or None, default None
         Filter recursion variant. When ``None`` the mode dispatches on the
         type of ``params``: a :class:`~awesometmc.classes.GSSParams.NGHMSMParams`
@@ -298,9 +300,8 @@ class GSSFilter:
             # An NGHMSMParams already guarantees the AB / CNS precondition by
             # its type, so the residual recheck is redundant; only re-check
             # (and possibly warn) when handed a base GSSParams.
-            if not isinstance(params, NGHMSMParams):
-                self._check_ab()
-            self._precompute()  # calls _precompute_stationary() internally
+            ab = isinstance(params, NGHMSMParams) or self._check_ab()
+            self._precompute(ab)  # calls _precompute_stationary() internally
             if not self._stationary_ok:
                 self._precompute_gpb2()  # first step from the stated initial law
         else:
@@ -319,8 +320,8 @@ class GSSFilter:
     # AB check
     # ------------------------------------------------------------------
 
-    def _check_ab(self) -> None:
-        """Emit a RuntimeWarning if AB is violated.
+    def _check_ab(self) -> bool:
+        """Return True if AB holds (to ``AB_TOL``); emit a RuntimeWarning otherwise.
 
         AB — the Markovianity of (R, Y) for every joint law of (X_n, Y_n) —
         is the pair of block identities A(k) = M(k) C(k), B(k) = M(k) D(k),
@@ -346,7 +347,7 @@ class GSSFilter:
                 RuntimeWarning,
                 stacklevel=3,
             )
-            return
+            return False
 
         if max_rel > AB_TOL:
             warnings.warn(
@@ -362,6 +363,8 @@ class GSSFilter:
                 RuntimeWarning,
                 stacklevel=3,
             )
+            return False
+        return True
 
     # ------------------------------------------------------------------
     # Pre-computation of stationary moments and IMM constants
@@ -430,8 +433,19 @@ class GSSFilter:
                         F @ w_P @ F.T + Fw_mu @ b.T + b @ Fw_mu.T + b @ b.T + p.noise_cov.Sigma_W(k)
                     )
                 )
-            diff = max(np.abs(mu_new[k] - mu_list[k]).max() for k in range(K))
-            diff = max(diff, max(np.abs(P_new[k] - P_list[k]).max() for k in range(K)))
+            # Relative to the scale of each component, so that the test does not
+            # depend on the units (P_new[k] ⪰ Σ_W(k) ≻ 0: sd > 0).
+            sd = [np.sqrt(np.diag(P_new[k]))[:, None] for k in range(K)]
+            with np.errstate(invalid="ignore"):  # inf / inf once an explosive moment overflows
+                diff = float(
+                    np.max(  # np.max propagates the NaN of an overflowed moment
+                        [(np.abs(mu_new[k] - mu_list[k]) / sd[k]).max() for k in range(K)]
+                        + [
+                            (np.abs(P_new[k] - P_list[k]) / (sd[k] @ sd[k].T)).max()
+                            for k in range(K)
+                        ]
+                    )
+                )
             mu_list, P_list = mu_new, P_new
             if diff < TOL:
                 logger.debug("Stationary moments converged in %d iterations (Δ=%.2e)", it + 1, diff)
@@ -462,7 +476,7 @@ class GSSFilter:
     # Pre-computation of IMM constants (ngh_kf only)
     # ------------------------------------------------------------------
 
-    def _precompute(self) -> None:
+    def _precompute(self, ab: bool) -> None:
         """
         Pre-compute all IMM constants for mode='ngh_kf': stationary moments
         (via :meth:`_precompute_stationary`), per-regime Kalman gain, posterior
@@ -470,7 +484,8 @@ class GSSFilter:
 
         All quantities computed here are time-invariant; the per-step
         recursion only manipulates the K-vector π_n and the previous
-        observation y_{n-1}.
+        observation y_{n-1}. *ab* tells whether the model satisfies AB, whatever
+        its class: the gains then come from the blocks, not from the moments.
         """
         p = self._p
         K, q = p.K, p.q
@@ -479,10 +494,8 @@ class GSSFilter:
         self._precompute_stationary()
 
         # --- Per-regime Kalman gain and posterior covariance (constant) ----
-        from awesometmc.classes.GSSParams import NGHMSMParams
-
-        if isinstance(p, NGHMSMParams):
-            # Closed form for a validated CGOMSM2. Under the AB constraint the
+        if ab:
+            # Closed form for an AB-constrained model. Under the AB constraint the
             # regime-conditional posterior is *exactly* N(M_k y, Γ_k), constant in n
             # and independent of the stationary Σ(k): K_k ≡ M_k = Δ_k Σ_V_k⁻¹ and
             # P_post(k) ≡ Γ_k = Σ_U_k − Δ_k Σ_V_k⁻¹ Δ_k^T (Schur complement). The
@@ -635,6 +648,10 @@ class GSSFilter:
         if self._mode == "ngh_kf":
             init_fn = self._init_step_ngh_kf if self._stationary_ok else self._init_step_gpb2
             step_fn = self._update_step_ngh_kf
+            if self._n == 1 and not self._stationary_ok:
+                # The stated initial law need not be slaved (X = M Y + c + e); the
+                # state is, under AB, from the first transition on.
+                step_fn = self._update_step_gpb2
         elif self._mode == "cgo":
             init_fn, step_fn = self._init_step_cgo, self._update_step_cgo
         else:  # "gpb2"
@@ -1368,7 +1385,7 @@ def _precompute_gaussian_logpdf(cov: np.ndarray) -> tuple[np.ndarray, float]:
     that ``multivariate_normal.logpdf`` would otherwise perform.
 
     The common path uses the Cholesky factor (``cov`` is positive definite
-    here: every Γ(j,k) is PSD-floored at construction). If Cholesky fails
+    here: Γ(j,k) = C_k P_post(j) C_kᵀ + Σ_V(k) with Σ_V ≻ 0). If Cholesky fails
     on a (near-)singular covariance, it falls back to an eigen-decomposition
     pseudo-inverse with the same tolerance scipy uses for
     ``allow_singular=True`` — so degenerate models keep the previous
@@ -1408,18 +1425,19 @@ def _fast_logpdf(dev: np.ndarray, prec: np.ndarray, log_norm: float) -> float:
     return log_norm - 0.5 * float(z @ z)
 
 
-def _psd_floor(M: np.ndarray, eps: float = 1e-9) -> np.ndarray:
+def _psd_floor(M: np.ndarray) -> np.ndarray:
     """
-    Project M onto the PSD cone by flooring negative eigenvalues at *eps*.
+    Project M onto the PSD cone: negative eigenvalues (round-off) are set to 0.
 
-    For 1×1 matrices the operation reduces to a simple max().
+    A small positive eigenvalue is kept whatever its size: it may only mean
+    that the data are in small units.
     """
     if M.shape == (1, 1):
-        return np.maximum(M, eps)
+        return np.maximum(M, 0.0)
     vals, vecs = np.linalg.eigh(_sym(M))
-    if vals.min() >= eps:
+    if vals.min() >= 0.0:
         return M  # already PSD — nothing to do
-    return vecs @ np.diag(np.maximum(vals, eps)) @ vecs.T
+    return vecs @ np.diag(np.maximum(vals, 0.0)) @ vecs.T
 
 
 def _mix(

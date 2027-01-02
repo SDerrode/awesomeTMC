@@ -92,9 +92,15 @@ NGH_MSM_RESID_TOL = 1e-6
 # ---------------------------------------------------------------------------
 # AB block residuals — the AB test
 # ---------------------------------------------------------------------------
-def _rel_block(R: np.ndarray, X: np.ndarray, X_ab: np.ndarray) -> np.ndarray:
-    """``R / max(‖X‖_F, ‖X_ab‖_F)``; ``R`` itself (it is then 0) when both vanish."""
-    scale = max(float(np.linalg.norm(X, "fro")), float(np.linalg.norm(X_ab, "fro")))
+# Floor of the scale of a relative residual, for a block in noise units (X over
+# sqrt(tr Σ_U), Y over sqrt(tr Σ_V)): a round-off block compared with an exact 0
+# would otherwise have a relative residual of 1.
+REL_SCALE_FLOOR = 1e-4
+
+
+def _rel_block(R: np.ndarray, X: np.ndarray, X_ab: np.ndarray, floor: float = 0.0) -> np.ndarray:
+    """``R / max(‖X‖_F, ‖X_ab‖_F, floor)``; ``R`` itself when this scale is 0."""
+    scale = max(float(np.linalg.norm(X, "fro")), float(np.linalg.norm(X_ab, "fro")), floor)
     return R / scale if scale > 0.0 else R
 
 
@@ -107,6 +113,7 @@ def compute_ab_block_residuals(
     SV: np.ndarray,  # (s, s)  Σ_V
     *,
     relative: bool = False,
+    SU: np.ndarray | None = None,  # (q, q)  Σ_U
 ) -> tuple[np.ndarray, np.ndarray]:
     """Block residuals of the AB constraint for one regime:
 
@@ -115,8 +122,11 @@ def compute_ab_block_residuals(
     ``R_A = 0`` and ``R_B = 0`` ⇔ the regime satisfies AB. With
     ``relative=True`` the residuals are divided by the scale of the two terms
     whose difference they are, ``max(‖A‖_F, ‖M C‖_F)`` and
-    ``max(‖B‖_F, ‖M D‖_F)`` (a zero scale leaves a zero residual), as in
-    :func:`awesometmc.utils.exactness.cross_annihilation_residual`.
+    ``max(‖B‖_F, ‖M D‖_F)``, as in
+    :func:`awesometmc.utils.exactness.cross_annihilation_residual`. These scales
+    are floored at ``REL_SCALE_FLOOR``, times ``sqrt(tr Σ_U / tr Σ_V)`` (the units
+    of B) for the second one, so that a block that is 0 up to round-off is not
+    100 % wrong; without ``SU`` the scale of B is not floored.
 
     Returns
     -------
@@ -131,8 +141,9 @@ def compute_ab_block_residuals(
     R_A = A - A_ab
     R_B = B - B_ab
     if relative:
-        R_A = _rel_block(R_A, A, A_ab)
-        R_B = _rel_block(R_B, B, B_ab)
+        unit_B = 0.0 if SU is None else float(np.sqrt(np.trace(SU) / np.trace(SV)))
+        R_A = _rel_block(R_A, A, A_ab, REL_SCALE_FLOOR)
+        R_B = _rel_block(R_B, B, B_ab, REL_SCALE_FLOOR * unit_B)
     return R_A, R_B
 
 
@@ -147,7 +158,8 @@ def ab_residual_max(
     the regimes ``k`` and the two blocks ``"A"``, ``"B"`` of
     ``‖A_k − M_k C_k‖_F`` and ``‖B_k − M_k D_k‖_F`` (``M_k = Δ_k Σ_V,k⁻¹``) —
     divided, when ``relative=True``, by ``max(‖A_k‖_F, ‖M_k C_k‖_F)``, resp.
-    ``max(‖B_k‖_F, ‖M_k D_k‖_F)``. ``max_resid = 0`` ⇔ the model is
+    ``max(‖B_k‖_F, ‖M_k D_k‖_F)`` (floored scales, see
+    :func:`compute_ab_block_residuals`). ``max_resid = 0`` ⇔ the model is
     AB-constrained (a CGOMSM2 in the TAC paper's terms), which is the exact
     condition for the constant-gain filter; ``inf`` is returned if some
     regime's Σ_V is singular.
@@ -162,8 +174,9 @@ def ab_residual_max(
     for k in range(params.K):
         try:
             R_A, R_B = compute_ab_block_residuals(
-                fm.A(k), fm.B(k), fm.C(k), fm.D(k), nc.Delta(k), nc.Sigma_V(k), relative=relative
-            )
+                fm.A(k), fm.B(k), fm.C(k), fm.D(k), nc.Delta(k), nc.Sigma_V(k),
+                relative=relative, SU=nc.Sigma_U(k),
+            )  # fmt: skip
         except (np.linalg.LinAlgError, ValueError):
             return float("inf"), (k, "A")
         for block, R in (("A", R_A), ("B", R_B)):

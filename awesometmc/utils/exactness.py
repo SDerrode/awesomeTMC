@@ -37,13 +37,14 @@ from __future__ import annotations
 import numpy as np
 
 from awesometmc.classes.GSSParams import GSSParams
-from awesometmc.utils.ab_constraint import NGH_MSM_RESID_TOL, ab_residual_max
+from awesometmc.utils.ab_constraint import NGH_MSM_RESID_TOL, REL_SCALE_FLOOR, ab_residual_max
 
 __all__ = [
     "residual_memory",
     "cross_annihilation_residual",
     "imm_domain_residual",
     "gpb2_domain_residual",
+    "ab_residual_max",  # constant-gain domain, defined in utils.ab_constraint
     "exactness_domains",
     "assumption_g",
 ]
@@ -67,7 +68,10 @@ def cross_annihilation_residual(
     cross-annihilation family, i.e. GPB2 is exact. With ``relative=True`` each
     term is divided by ``‖C_k‖_F max(‖A_j‖_F, ‖M_j C_j‖_F)``, the scale of the
     two terms whose difference is ``N_j`` (pairs with a zero factor contribute
-    0, they are trivially annihilated).
+    0, they are trivially annihilated). Both factors are floored at
+    ``REL_SCALE_FLOOR`` in noise units, as in
+    :func:`awesometmc.utils.ab_constraint.compute_ab_block_residuals`, so that a
+    ``C`` or an ``A`` that is 0 up to round-off counts as 0.
     """
     K = params.K
     fm = params.f_matrix
@@ -79,16 +83,19 @@ def cross_annihilation_residual(
         max(
             float(np.linalg.norm(fm.A(j), "fro")),
             float(np.linalg.norm(params.noise_cov.M(j) @ C[j], "fro")),
+            REL_SCALE_FLOOR,
         )
         for j in range(K)
     ]
+    nc = params.noise_cov
+    unit_C = [float(np.sqrt(np.trace(nc.Sigma_V(k)) / np.trace(nc.Sigma_U(k)))) for k in range(K)]
     worst, arg = 0.0, (0, 0)
     for j in range(K):
         for k in range(K):
-            nC = float(np.linalg.norm(C[k], "fro"))
+            nC = max(float(np.linalg.norm(C[k], "fro")), REL_SCALE_FLOOR * unit_C[k])
             r = float(np.linalg.norm(C[k] @ N[j], "fro"))
             if relative:
-                r = 0.0 if nC * scale_N[j] == 0.0 else r / (nC * scale_N[j])
+                r /= nC * scale_N[j]
             if r > worst:
                 worst, arg = r, (j, k)
     return worst, arg
@@ -126,11 +133,14 @@ def exactness_domains(params: GSSParams, *, tol: float = 1e-10) -> dict[str, boo
     flags are still the block conditions of the theorems, but their *necessity*
     is no longer guaranteed (a filter may be exact off its domain).
     """
+    imm = imm_domain_residual(params) <= tol
+    # same tolerance as ab_holds, so a model is never "AB" and "not constant-gain"
+    constant_gain = ab_residual_max(params)[0] <= max(tol, NGH_MSM_RESID_TOL)
     return {
-        "imm": imm_domain_residual(params) <= tol,
-        "gpb2": gpb2_domain_residual(params) <= tol,
-        # same tolerance as ab_holds, so a model is never "AB" and "not constant-gain"
-        "constant_gain": ab_residual_max(params)[0] <= max(tol, NGH_MSM_RESID_TOL),
+        "imm": imm,
+        # C = 0 and AB both lie in GPB2's domain, whatever the tolerances
+        "gpb2": imm or constant_gain or gpb2_domain_residual(params) <= tol,
+        "constant_gain": constant_gain,
         "assumption_g": assumption_g(params)["g"],
     }
 

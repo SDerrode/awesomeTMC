@@ -209,18 +209,15 @@ def check_model(params) -> dict[str, Any]:
     resid, (k, block) = ab_residual_max(params)
     ab = ab_holds(params)
     issues = validate_ngh_msm(params)
-    c_zero = all(
-        float(np.linalg.norm(params.f_matrix.C(j), "fro")) <= 1e-12 for j in range(params.K)
-    )
+    dom = exactness_domains(params)
     if ab and not issues:
         family = "CGOMSM2"
-    elif ab and c_zero:
+    elif dom["imm"]:  # C = 0 at every regime
         family = "CGOMSM1 (C = 0)"
     elif ab:
         family = "AB-constrained, but not a valid CGOMSM2 (see issues)"
     else:
         family = "not AB-constrained"
-    dom = exactness_domains(params)
     return {
         "K": params.K,
         "q": params.q,
@@ -231,7 +228,7 @@ def check_model(params) -> dict[str, Any]:
         "ab_residual_argmax": {"regime": int(k), "block": block},
         "family": family,
         "issues": issues,
-        "exact_filter_available": ab,
+        "exact_filter_available": bool(dom["gpb2"]),  # GPB2's domain contains the two others
         "exactness_domains": {key: bool(v) for key, v in dom.items()},
         "imm_domain_residual": float(imm_domain_residual(params)),
         "gpb2_domain_residual": float(gpb2_domain_residual(params)),
@@ -478,11 +475,12 @@ def main_models(argv: Sequence[str] | None = None) -> int:
 def main_check(argv: Sequence[str] | None = None) -> int:
     """``awesometmc-check``: AB constraint and exactness domains of a model.
 
-    Exit status 0 when the AB constraint holds (the exact filter applies), 1 otherwise.
+    Exit status 0 when the AB constraint holds (the constant-gain filter applies), 1 otherwise,
+    even if another exact filter applies.
     """
     parser = _base_parser(
         "awesometmc-check",
-        "Check whether a model satisfies the AB constraint (exact fast filter) and on which "
+        "Check whether a model satisfies the AB constraint (exact constant-gain filter) and on which "
         "exactness domains (IMM, GPB2, constant gain) it lies. Exit status 0 if the AB "
         "constraint holds, 1 otherwise.",
     )
@@ -505,7 +503,13 @@ def main_check(argv: Sequence[str] | None = None) -> int:
                 f"regime {arg['regime']}, block {arg['block']})"
             )
             print(f"family           {rep['family']}")
-            print(f"exact filter     {'available' if rep['ab_constraint'] else 'not available'}")
+            modes = [
+                mode
+                for mode, key in (("ngh_kf", "constant_gain"), ("cgo", "imm"), ("gpb2", "gpb2"))
+                if dom[key]
+            ]
+            exact = f"available (mode {', '.join(modes)})" if modes else "not available"
+            print(f"exact filter     {exact}")
             print(f"IMM exact        {dom['imm']}  (residual {rep['imm_domain_residual']:.3e})")
             print(f"GPB2 exact       {dom['gpb2']}  (residual {rep['gpb2_domain_residual']:.3e})")
             print(f"constant gain    {dom['constant_gain']}")

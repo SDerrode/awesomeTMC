@@ -60,8 +60,8 @@ The AB kernels (``"ab"``, ``"lag1"``) are defined for arrival-indexed models onl
 All smoothers are batch functions on ``(params, ys)`` mirroring
 :mod:`awesometmc.experiments.reference_filters`; the observation model is the exact
 read-out ``Y_n = H Z_n`` with ``H = [0, I_s]``. The first time slice uses the
-initial per-regime law (no stationarity assumption). Exogenous inputs
-(``params.p > 0`` with a driven simulation) are not supported yet.
+initial per-regime law (no stationarity assumption). Exogenous inputs are not
+supported: a model with ``params.p > 0`` raises a ``ValueError``.
 """
 
 from __future__ import annotations
@@ -84,6 +84,14 @@ __all__ = [
 SMOOTHER_KERNELS = ("ab", "c0", "lag1")
 
 _LOG_2PI = float(np.log(2.0 * np.pi))
+
+
+def _reject_inputs(params) -> None:
+    """The smoothers take no ``us``: a driven model would be smoothed as if u = 0."""
+    if params.p > 0:
+        raise ValueError(
+            f"the smoothers do not support exogenous inputs (the model has p = {params.p})."
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -179,6 +187,7 @@ def _first_slice(params, ys):
     moments of p(X_1 | r_1 = k, y_1) from the initial law (μ_z0, Σ_z0), and
     ``la[k] = log π_0(k) + log p(y_1 | r_1 = k)`` (unnormalized log-forward).
     """
+    _reject_inputs(params)
     K, q, s = params.K, params.q, params.s
     dim = q + s
     H = _obs_matrix(q, s)
@@ -487,6 +496,7 @@ def reweight_smoother(params, ys):
 
     Returns ``(E_x (N,q), Var_x (N,q,q), gamma (N,K), log_lik)``.
     """
+    _reject_inputs(params)
     if isinstance(params, PairGSSParams):
         return _reweight_smoother_pair(params, ys)
     K, q, s = params.K, params.q, params.s

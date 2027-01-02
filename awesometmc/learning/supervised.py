@@ -6,8 +6,8 @@ Supervised estimation of a GSS model from fully-observed (R, X, Y) data.
 
 Given a CSV produced by ``awesometmc-simulate`` (columns: n, r, x_0, …, x_{q-1},
 y_0, …, y_{s-1}), this module estimates all model parameters by ordinary
-least squares (OLS) per regime, then optionally enforces the
-AB constraint A = Δ Σ_V⁻¹ C, B = Δ Σ_V⁻¹ D post-hoc,
+least squares (OLS) per regime, or by maximum likelihood under the
+AB constraint A = Δ Σ_V⁻¹ C, B = Δ Σ_V⁻¹ D when it is requested,
 and saves the result as a ready-to-use model file in ``awesometmc/models/``.
 
 Estimation approach
@@ -24,10 +24,9 @@ Step 1 — free OLS
 Step 2 — Δ = 0 (optional)
     Zero out the off-diagonal block Δ(k) of Σ_W(k).
 
-Step 3 — AB projection (optional)
-    Recompute A(k) and B(k) jointly via the closed form
-    A = Δ Σ_V⁻¹ C, B = Δ Σ_V⁻¹ D, which makes AB hold uniformly
-    in Σ(r₁) for every regime pair.
+With ``--constraint ab`` the fit is the maximum of the likelihood under
+A = Δ Σ_V⁻¹ C, B = Δ Σ_V⁻¹ D, in closed form (two regressions, see
+:func:`_fit_ab`), which makes AB hold uniformly in Σ(r₁) for every regime pair.
 
 The Markov transition matrix P is estimated by maximum-likelihood
 (transition frequency counts, then row-normalise).
@@ -40,7 +39,7 @@ Options
 -------
     csv                    Path to the simulation CSV (required)
     --constraint ab   Apply the AB constraint
-    --delta-zero           Force Δ(k)=0 before the projection
+    --delta-zero           Force Δ(k)=0
     --output PATH          Output .py path (default: awesometmc/models/<auto>.py)
     --model-name NAME      File/class base name (default: model_learned_K…)
     -v, --verbose          Print per-regime fit summaries
@@ -203,6 +202,46 @@ def _spd_noise_blocks(SU, Dt, SV, delta_zero=False):
 # ---------------------------------------------------------------------------
 
 
+def _fit_ab(
+    Z_curr: np.ndarray,  # (N, dim_z)  Z_n
+    Z_next: np.ndarray,  # (N, dim_z)  Z_{n+1}
+    w: np.ndarray,  # (N,)  nonnegative weights, positive sum
+    q: int,
+    s: int,
+    delta_zero: bool,
+):
+    """
+    Weighted maximum-likelihood fit of one regime under the AB constraint.
+
+    Under AB, X_{n+1} = M Y_{n+1} + c + e with e independent of (Z_n, V_{n+1}):
+    the likelihood splits into two free regressions,
+
+        Y_{n+1} on (Z_n, 1)      → C, D, b_Y, Σ_V
+        X_{n+1} on (Y_{n+1}, 1)  → M, c, Σ_e        (M = 0 if *delta_zero*)
+
+    and A = M C, B = M D, b_X = c + M b_Y, Δ = M Σ_V, Σ_U = Σ_e + M Σ_V Mᵀ.
+    Same 8-tuple as :func:`_fit_regime`.
+    """
+    from awesometmc.utils.ab_constraint import compute_AB
+
+    rw = np.sqrt(w)[:, None]
+    X1, Y1 = Z_next[:, :q], Z_next[:, q:]
+    one = np.ones((len(w), 1))
+
+    def ols(target, design):
+        theta = np.linalg.lstsq(rw * design, rw * target, rcond=None)[0]
+        res = target - design @ theta
+        return theta.T, (res.T @ (w[:, None] * res)) / w.sum()
+
+    theta_y, SV = ols(Y1, np.hstack([Z_curr, one]))
+    C, D, b_y = theta_y[:, :q], theta_y[:, q:-1], theta_y[:, -1:]
+    theta_x, Se = ols(X1, one if delta_zero else np.hstack([Y1, one]))
+    M, c = np.zeros((q, s)) if delta_zero else theta_x[:, :-1], theta_x[:, -1:]
+    SU, Dt, SV = _spd_noise_blocks(Se + M @ SV @ M.T, M @ SV, SV, delta_zero)
+    A, B = compute_AB(C, D, Dt, SV)  # from the (possibly floored) Σ_W: AB exact
+    return A, B, C, D, SU, Dt, SV, np.vstack([c + M @ b_y, b_y])
+
+
 def _fit_regime(
     Z_curr: np.ndarray,  # (N_k, dim_z)  Z_n   for transitions arriving in k
     Z_next: np.ndarray,  # (N_k, dim_z)  Z_{n+1}
@@ -221,8 +260,8 @@ def _fit_regime(
     np.ndarray,  # b  (dim_z, 1)
 ]:
     """
-    Estimate F(k), b(k), Σ_W(k) for one regime by OLS, then apply
-    optional Δ=0 and AB-constraint post-processing.
+    Estimate F(k), b(k), Σ_W(k) for one regime by OLS, with optional Δ=0
+    post-processing; under the AB constraint, by :func:`_fit_ab` instead.
 
     OLS model
     ---------
@@ -236,10 +275,10 @@ def _fit_regime(
     ---------------------
     1. If *delta_zero*: set Δ block of Σ_W to zero.
     2. Clamp Σ_U, Σ_V to nearest SPD (numerical safety).
-    3. If *constraint* == 'ab': overwrite A, B with the closed form
-       A = Δ Σ_V⁻¹ C, B = Δ Σ_V⁻¹ D.
     """
     N_k, dim_z = Z_curr.shape
+    if constraint == "ab":
+        return _fit_ab(Z_curr, Z_next, np.ones(N_k), q, s, delta_zero)
 
     # Augment Z_curr with a constant column for bias estimation
     Z_aug = np.hstack([Z_curr, np.ones((N_k, 1))])  # (N_k, dim_z+1)
@@ -272,12 +311,6 @@ def _fit_regime(
 
     # --- Step 2: clamp covariance blocks to SPD ---
     SU, Dt, SV = _spd_noise_blocks(SU, Dt, SV, delta_zero)
-
-    # --- Step 3: AB projection ---
-    if constraint == "ab":
-        from awesometmc.utils.ab_constraint import compute_AB
-
-        A, B = compute_AB(C, D, Dt, SV)
 
     return A, B, C, D, SU, Dt, SV, b_full
 
@@ -312,7 +345,7 @@ def fit_supervised(
     K, q, s : int
         Model dimensions.
     constraint : None | 'ab'
-        If ``'ab'``, apply A = Δ Σ_V⁻¹ C, B = Δ Σ_V⁻¹ D after OLS.
+        If ``'ab'``, maximum likelihood under A = Δ Σ_V⁻¹ C, B = Δ Σ_V⁻¹ D.
         ``None`` means no constraint.
     delta_zero : bool
         Force Δ(k) = 0 (zero cross-covariance) for all regimes.
@@ -617,15 +650,14 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="TARGET",
         help=(
-            "Enforce the AB constraint post-hoc: "
-            "recompute A(k) = Δ(k) Σ_V(k)⁻¹ C(k) and B(k) = Δ(k) Σ_V(k)⁻¹ D(k) "
-            "from the other estimated parameters."
+            "Maximum likelihood under the AB constraint: "
+            "A(k) = Δ(k) Σ_V(k)⁻¹ C(k) and B(k) = Δ(k) Σ_V(k)⁻¹ D(k)."
         ),
     )
     parser.add_argument(
         "--delta-zero",
         action="store_true",
-        help="Force Δ(k) = 0 (zero cross-covariance block) before the projection.",
+        help="Force Δ(k) = 0 (zero cross-covariance block).",
     )
     parser.add_argument(
         "--output",
