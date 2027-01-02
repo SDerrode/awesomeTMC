@@ -47,6 +47,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from scipy.optimize import linear_sum_assignment
 
 __all__ = [
     "FILTERS",
@@ -341,6 +342,14 @@ def _parse_filters(text: str, params) -> list[str]:
     return list(dict.fromkeys(names))
 
 
+def _relabelled_error_rate(r_est: np.ndarray, R: np.ndarray, K: int) -> float:
+    """Regime error rate with the numbering of the regimes that suits the estimate best:
+    a model learned without the regimes numbers them in an arbitrary order."""
+    agree = np.zeros((K, K))
+    np.add.at(agree, (r_est, R), 1)
+    return float(1.0 - agree[linear_sum_assignment(-agree)].sum() / len(R))
+
+
 def _scores(out: dict[str, Any], X, R, E_exact) -> dict[str, float]:
     row: dict[str, float] = {"seconds": out["seconds"]}
     if X is not None:
@@ -625,10 +634,23 @@ def main_filter(argv: Sequence[str] | None = None) -> int:
         if not path.is_file():
             raise CLIError(f"data file not found: {args.data!r}")
         df = pd.read_csv(path)
+        if df.empty:
+            raise CLIError(f"no data row in {args.data!r}")
+        if len(df.columns) == 1 and any(c in str(df.columns[0]) for c in ";\t"):
+            raise CLIError(
+                "the columns must be separated by commas (and numbers written with a decimal "
+                f"point); the first line is {df.columns[0]!r}"
+            )
         ycols = _columns(df, args.y_columns, [f"y_{i}" for i in range(params.s)], "observation")
         if len(ycols) != params.s:
             raise CLIError(
                 f"{len(ycols)} observation column(s) given, the model has s = {params.s}"
+            )
+        if not args.y_columns and f"y_{params.s}" in df.columns:
+            print(
+                f"warning: the model has s = {params.s}: only {', '.join(ycols)} is used, not the "
+                "other y_* columns of the file",
+                file=sys.stderr,
             )
         Y = df[ycols].to_numpy(dtype=float)
         if not np.isfinite(Y).all():
@@ -649,6 +671,13 @@ def main_filter(argv: Sequence[str] | None = None) -> int:
             if not (np.isfinite(r).all() and np.all(r == np.round(r))):
                 raise CLIError("the regime column r must hold integers, with no missing value")
             R = r.astype(int)
+            if R.min() < 0 or R.max() >= params.K:
+                print(
+                    f"warning: the regimes r go from {R.min()} to {R.max()}, those of the model "
+                    f"from 0 to {params.K - 1}: no regime error is reported",
+                    file=sys.stderr,
+                )
+                R = None
 
         if "n" in df.columns and pd.api.types.is_numeric_dtype(df["n"]):
             from awesometmc.utils.csv_checks import step_problem
@@ -672,6 +701,12 @@ def main_filter(argv: Sequence[str] | None = None) -> int:
         }
         E_exact = outs["exact"]["E_x"] if "exact" in outs else None
         table = [{"filter": nm} | _scores(o, X, R, E_exact) for nm, o in outs.items()]
+        for row in table:
+            pi = outs[row["filter"]]["pi"]
+            if R is not None and pi is not None:
+                row["regime_error_relabelled"] = _relabelled_error_rate(
+                    np.argmax(pi, axis=1), R, params.K
+                )
 
         cols: dict[str, Any] = {"n": df["n"].to_numpy() if "n" in df.columns else np.arange(len(Y))}
         for nm, o in outs.items():
@@ -701,7 +736,13 @@ def main_filter(argv: Sequence[str] | None = None) -> int:
             print(f"model {label}, {len(Y)} observations from {path}")
             columns = ["filter"] + [
                 c
-                for c in ("mse_x", "regime_error_rate", "max_abs_diff_to_exact", "seconds")
+                for c in (
+                    "mse_x",
+                    "regime_error_rate",
+                    "regime_error_relabelled",
+                    "max_abs_diff_to_exact",
+                    "seconds",
+                )
                 if any(c in r for r in table)
             ]
             _print_table(table, columns)

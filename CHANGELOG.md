@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`awesometmc-filter`** also reports `regime_error_relabelled`, the regime error rate after the best renumbering of
+  the regimes: a model learned without the regimes numbers them in an arbitrary order.
+
+### Fixed
+- **Learning commands, CSV reader**: a clear message for an empty file, columns not separated by commas, regimes not
+  numbered from 0, and `x_*` / `y_*` columns that are repeated or not numbered 0, 1, … (a repeated `y_0` was read
+  twice); lines without any value are skipped, and a column such as `x_pos` is ignored.
+- **`awesometmc-filter`**: a clear message for a file without data or not separated by commas; a warning when the file
+  has more `y_*` columns than the model, or regimes that the model does not have (no regime error is then reported).
+- **Wiki**: the `cgo` filter is 1.5 to 3 times faster than `gpb2` for a small state, not 4 to 100 times.
+
 ## [4.5.0] — 2027-01-02
 
 Path from a user's CSV file to a fitted model and its filter. **Behaviour that changes:** the estimates of
